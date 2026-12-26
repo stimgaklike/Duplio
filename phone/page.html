@@ -1,0 +1,105 @@
+<!doctype html><html lang={{lang}}><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name=color-scheme content="light dark"><title>Duplio</title><style>
+:root{--bg:#f3f3f3;--card:#fff;--line:#e2e2e2;--text:#1b1b1b;--muted:#5f5f5f;--acc:#005fb8;--on:#fff;--ok:#0f7b0f;--bad:#c42b1c}
+@media(prefers-color-scheme:dark){:root{--bg:#1c1c1c;--card:#272727;--line:#3a3a3a;--text:#f2f2f2;--muted:#a6a6a6;--acc:#4cc2ff;--on:#00131f;--ok:#6ccb5f;--bad:#ff99a4}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:20px 16px 40px}h1{font-size:24px;margin:0 0 4px}.muted{color:var(--muted);font-size:14px}.dest{color:var(--text);font-weight:700;word-break:break-word}
+.pick{display:block;padding:18px;margin-top:12px;background:var(--card);border:1px solid var(--line);border-radius:14px}
+a.pick{text-decoration:none;color:var(--text)}a.pick.main{color:var(--on)}.pick b{display:block;font-size:17px}.pick.main{background:var(--acc);border-color:var(--acc);color:var(--on)}.pick.main .muted{color:inherit;opacity:.85}
+input{position:absolute;width:1px;height:1px;opacity:0}button{font:inherit;border:0;border-radius:10px;padding:12px 16px;background:var(--card);color:var(--text);border:1px solid var(--line)}
+button.acc{background:var(--acc);color:var(--on);border-color:var(--acc);font-weight:700}button:disabled{opacity:.45}
+#top{position:sticky;top:0;z-index:3;background:var(--bg);display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line)}
+#count{flex:1;font-weight:700}#top button{padding:8px 12px}
+.day{display:flex;justify-content:space-between;align-items:center;padding:16px 12px 8px;font-weight:700}.day button{padding:4px 12px;font-size:14px;color:var(--acc);background:none;border:0}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:3px;padding:0 3px;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.c{position:relative;aspect-ratio:1;background:var(--card);overflow:hidden;contain:strict}
+.c img{width:100%;height:100%;object-fit:cover;pointer-events:none;display:block}.c .n{position:absolute;inset:auto 0 0 0;padding:4px;font-size:10px;color:var(--muted);word-break:break-all;max-height:100%}
+.c .v{position:absolute;right:5px;bottom:4px;color:#fff;font-size:12px;text-shadow:0 0 3px #000}
+.c i{position:absolute;left:6px;top:6px;width:22px;height:22px;border-radius:50%;border:2px solid #fff;background:#0004;box-shadow:0 0 2px #0008}
+.c.on::after{content:"";position:absolute;inset:0;border:4px solid var(--acc);background:color-mix(in srgb,var(--acc) 25%,transparent)}
+.c.on i{background:var(--acc);border-color:var(--acc);z-index:1}.c.on i::after{content:"";position:absolute;left:6px;top:2px;width:5px;height:10px;border:solid var(--on);border-width:0 2px 2px 0;transform:rotate(45deg)}
+#bar{position:fixed;inset:auto 0 0 0;z-index:3;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:var(--bg);border-top:1px solid var(--line)}#bar button{width:100%}
+#gal{padding-bottom:96px}.track{height:10px;border-radius:5px;background:var(--line);overflow:hidden;margin:20px 0 10px}.track div{height:100%;width:0;background:var(--acc)}
+#big{font-size:44px;font-weight:700;margin-top:20px}#st{white-space:nowrap}#errs{color:var(--bad);font-size:14px;word-break:break-all}
+</style>
+<main id=home><h1 data-t>На компьютер</h1><div class=muted><span data-t>Папка:</span> <span class=dest>…</span></div>
+<div id=app hidden><a class="pick main" id=opn><b data-t>Открыть в приложении</b></a>
+<a class=pick id=apk download=Duplio.apk><b data-t>Установить приложение</b></a><p class=muted data-t>Или без приложения:</p></div>
+<label class=pick id=dirl><b data-t>Папка с фото</b><span class=muted data-t>Обычно DCIM → Camera</span><input type=file id=dir webkitdirectory multiple></label>
+<label class=pick><b data-t>Файлы</b><input type=file id=any multiple></label>
+<p class=muted id=msg></p></main>
+<section id=gal hidden><div id=top><button id=back data-t>Назад</button><div id=count></div><button id=all>Все</button></div><div id=days></div><div id=bar><button class=acc id=send></button></div></section>
+<main id=prog hidden><h1 id=pt></h1><div id=big>0 %</div><div class=track><div id=fill></div></div><div id=st class=muted></div>
+<p class=muted id=keep data-t>Не закрывай страницу и не гаси экран</p><div id=errs></div><p><button id=stop data-t>Стоп</button> <button class=acc id=more hidden data-t>Ещё</button></p></main>
+<script>
+const LANG='{{lang}}',APK='{{apk}}',EN={'На компьютер':'Send to computer','Папка:':'Folder:','Открыть в приложении':'Open in the app','Установить приложение':'Install the app','Или без приложения:':'Or without the app:','Папка с фото':'Photo folder','Обычно DCIM → Camera':'Usually DCIM → Camera','Файлы':'Files','Назад':'Back','Не закрывай страницу и не гаси экран':'Keep this page open and the screen on','Стоп':'Stop','Ещё':'Send more','КБ':'KB','МБ':'MB','ГБ':'GB','В этой папке нет файлов':'No files in this folder','Выбрать день':'Select day','Выбрано':'Selected','Всего':'Total','Снять':'Clear','Все':'All','Отправить':'Send','Зажми и веди':'Hold and drag','ошибка':'error','Отправляю':'Sending','из':'of','с':'s','мин':'min','связь оборвалась':'connection lost','Остановлено':'Stopped','Не всё отправлено':'Not everything was sent','Готово':'Done','за':'in'},t=s=>LANG=='en'&&EN[s]||s;
+document.querySelectorAll('[data-t]').forEach(e=>e.textContent=t(e.textContent));
+const $=i=>document.getElementById(i),show=id=>{for(const s of['home','gal','prog'])$(s).hidden=s!=id;scrollTo(0,0)};
+let items=[],sel=new Set,cells=[];
+const size=n=>n<1e6?Math.max(1,Math.round(n/1e3))+' '+t('КБ'):n<1e9?(n/1e6).toFixed(n<1e7?1:0).replace('.',LANG=='en'?'.':',')+' '+t('МБ'):(n/1e9).toFixed(1).replace('.',LANG=='en'?'.':',')+' '+t('ГБ');
+async function info(){try{const r=await fetch(location.pathname+'/info');const j=await r.json();document.querySelectorAll('.dest').forEach(e=>e.textContent=j.dest)}catch(e){}}
+if(APK&&/Android/.test(navigator.userAgent)){$('app').hidden=false;$('apk').href=location.pathname+'/Duplio.apk';$('opn').href='intent://'+location.host+location.pathname+'#Intent;scheme=duplio;package=io.github.stimgaklike.duplio;end'}
+info();setInterval(()=>{if(!document.hidden)info()},4000);
+const pic=/\.(jpe?g|png|gif|webp|heic|heif|avif|bmp|dng)$/i,vid=/\.(mp4|mov|m4v|3gp|webm|mkv)$/i;
+function open_(files){items=[...files].filter(f=>!/(^|\/)\./.test(f.webkitRelativePath||f.name)).sort((a,b)=>b.lastModified-a.lastModified);sel.clear();
+ if(!items.length){$('msg').textContent=t('В этой папке нет файлов');return}$('msg').textContent='';build();show('gal')}
+$('dir').onchange=e=>{const f=[...e.target.files];e.target.value='';open_(f)};
+$('any').onchange=e=>{const f=[...e.target.files];e.target.value='';if(f.length)send(f)};
+if(!('webkitdirectory'in $('dir')))$('dirl').hidden=true;
+function build(){const root=$('days');root.textContent='';cells=[];let key,grid;const now=new Date().getFullYear();io.disconnect();
+ items.forEach((f,i)=>{const d=new Date(f.lastModified),k=d.toDateString();if(k!=key){key=k;const h=document.createElement('div');h.className='day';
+  h.append(d.toLocaleDateString(LANG,{day:'numeric',month:'long',...(d.getFullYear()!=now&&{year:'numeric'})}));const b=document.createElement('button');b.textContent=t('Выбрать день');h.append(b);
+  grid=document.createElement('div');grid.className='grid';const g=grid;b.onclick=()=>{const ii=[...g.children].map(c=>+c.dataset.i),on=!ii.every(x=>sel.has(x));ii.forEach(x=>mark(x,on));upd()};root.append(h,grid)}
+  const c=document.createElement('div');c.className='c';c.dataset.i=i;c.append(document.createElement('i'));grid.append(c);cells.push(c);io.observe(c)});upd()}
+function mark(i,on){on?sel.add(i):sel.delete(i);cells[i].classList.toggle('on',on)}
+function upd(){let b=0;for(const i of sel)b+=items[i].size;$('count').textContent=t(sel.size?'Выбрано':'Всего')+': '+(sel.size||items.length);$('all').textContent=t(sel.size==items.length?'Снять':'Все');
+ $('send').disabled=!sel.size;$('send').textContent=sel.size?t('Отправить')+' '+sel.size+' · '+size(b):t('Зажми и веди')}
+$('all').onclick=()=>{const on=sel.size!=items.length;items.forEach((_,i)=>mark(i,on));upd()};$('back').onclick=()=>show('home');
+$('send').onclick=()=>send([...sel].sort((a,b)=>a-b).map(i=>items[i]));
+// выделение: щелчок — одна; зажать и вести — всё между первой и текущей
+let hold,drag=null,px=0,py=0,sx,sy,moved,byTouch=0;const days=$('days');
+const at=(x,y)=>{const c=document.elementFromPoint(x,Math.max(70,Math.min(innerHeight-90,y)));const k=c&&c.closest('.c');return k?+k.dataset.i:-1};
+function sweep(){if(!drag)return;const i=at(px,py);if(i>=0&&i!=drag.last){const[a,b]=[Math.min(drag.from,i),Math.max(drag.from,i)];
+ for(const x of drag.touched)if(x<a||x>b){mark(x,drag.was.has(x));drag.touched.delete(x)}for(let x=a;x<=b;x++)if(!drag.touched.has(x)){mark(x,drag.on);drag.touched.add(x)}drag.last=i;upd()}}
+function roll(){if(!drag)return;const t=150,b=innerHeight-190,v=py<t?py-t:py>b?py-b:0;if(v){scrollBy(0,Math.max(-28,Math.min(28,v/5)));sweep()}requestAnimationFrame(roll)}
+days.addEventListener('touchstart',e=>{byTouch=Date.now();if(e.touches.length>1){clearTimeout(hold);drag=null;return}const t=e.touches[0],k=e.target.closest('.c');px=sx=t.clientX;py=sy=t.clientY;moved=false;clearTimeout(hold);if(!k)return;const i=+k.dataset.i;
+ hold=setTimeout(()=>{drag={from:i,last:-1,on:!sel.has(i),was:new Set(sel),touched:new Set};navigator.vibrate&&navigator.vibrate(15);sweep();roll()},300)},{passive:true});
+days.addEventListener('touchmove',e=>{const t=e.touches[0];px=t.clientX;py=t.clientY;if(drag){e.preventDefault();sweep()}else if(Math.hypot(px-sx,py-sy)>10){moved=true;clearTimeout(hold)}},{passive:false});
+days.addEventListener('touchend',e=>{clearTimeout(hold);if(drag){drag=null;e.preventDefault()}});days.addEventListener('touchcancel',()=>{clearTimeout(hold);drag=null});
+days.addEventListener('contextmenu',e=>e.preventDefault());
+days.addEventListener('click',e=>{const k=e.target.closest('.c');if(k){const i=+k.dataset.i;mark(i,!sel.has(i));upd()}});
+// превью — только у видимых; сначала маленькое из самого снимка
+const wait=[];let run=0;const io=new IntersectionObserver(es=>{for(const e of es){e.target.vis=e.isIntersecting;if(e.isIntersecting&&!e.target.asked){e.target.asked=1;wait.push(e.target)}}pump()},{rootMargin:'400px'});
+async function pump(){while(run<4&&wait.length){const c=wait.pop();if(!c.vis){c.asked=0;continue}run++;thumb(c).catch(()=>label(c)).finally(()=>{run--;pump()})}}
+function label(c){const n=document.createElement('div');n.className='n';n.textContent=items[c.dataset.i]?.name||'';c.append(n)}
+async function exif(f){const v=new DataView(await f.slice(0,131072).arrayBuffer());if(v.byteLength<20||v.getUint16(0)!=0xFFD8)return;let p=2;
+ while(p+10<v.byteLength&&v.getUint8(p)==255){const m=v.getUint8(p+1),l=v.getUint16(p+2);if(m==0xE1&&v.getUint32(p+4)==0x45786966){const t=p+10,le=v.getUint16(t)==0x4949,u2=o=>v.getUint16(t+o,le),u4=o=>v.getUint32(t+o,le);
+  const dir=o=>{const r={next:0},n=u2(o);for(let i=0;i<n;i++){const q=o+2+i*12;r[u2(q)]=u2(q+2)==3?u2(q+8):u4(q+8)}r.next=u4(o+2+n*12);return r};
+  const a=dir(u4(4));if(!a.next)return;const b=dir(a.next);if(!b[0x201]||!b[0x202])return;return{blob:f.slice(t+b[0x201],t+b[0x201]+b[0x202],'image/jpeg'),o:a[0x112]||1}}if(m==0xDA)return;p+=2+l}}
+async function thumb(c){const f=items[c.dataset.i],im=new Image;let url,isV=vid.test(f.name);
+ if(isV){const s=document.createElement('span');s.className='v';s.textContent='▶';c.append(s);url=await frame(f)}
+ else if(pic.test(f.name)){const x=await exif(f).catch(()=>0);if(x){im.src=url=URL.createObjectURL(x.blob);try{await im.decode();const r={3:180,6:90,8:270}[x.o];if(r&&x.o)im.style.transform='rotate('+r+'deg)';c.prepend(im);return}catch(e){URL.revokeObjectURL(url)}}
+  url=await small(await createImageBitmap(f,{resizeWidth:240,resizeQuality:'low'}))}else throw 0;
+ im.src=url;await im.decode();c.prepend(im)}
+async function small(src,w=src.width,h=src.height){const k=240/Math.min(w,h),v=document.createElement('canvas');v.width=w*Math.min(1,k);v.height=h*Math.min(1,k);v.getContext('2d').drawImage(src,0,0,v.width,v.height);src.close&&src.close();
+ return URL.createObjectURL(await new Promise(r=>v.toBlob(r,'image/jpeg',.7)))}
+function frame(f){return new Promise((ok,no)=>{const v=document.createElement('video'),u=URL.createObjectURL(f),fin=()=>{clearTimeout(t);v.removeAttribute('src');v.load();URL.revokeObjectURL(u)};v.muted=v.playsInline=true;v.preload='auto';
+ const t=setTimeout(()=>{fin();no()},6000);v.onerror=()=>{fin();no()};v.onloadeddata=()=>small(v,v.videoWidth,v.videoHeight).then(ok,no).finally(fin);v.src=u+'#t=0.1'})}
+// отправка: по три сразу, обрыв — ещё две попытки
+let stop=false,live=new Set;
+function put(f,batch,total,on){return new Promise((ok,no)=>{const x=new XMLHttpRequest;live.add(x);x.open('PUT',location.pathname);const h=(k,v)=>x.setRequestHeader(k,v);
+ h('X-Name',encodeURIComponent(f.name));h('X-Mtime',f.lastModified);h('X-Batch',batch);h('X-Total',total);x.upload.onprogress=e=>on(e.loaded);
+ x.onload=()=>x.status==200?ok():no(t('ошибка')+' '+x.status);x.onerror=()=>no('');x.onabort=()=>no('');x.onloadend=()=>live.delete(x);x.send(f)})}
+async function send(files){show('prog');stop=false;const all=files.reduce((s,f)=>s+f.size,0),cur=new Map,batch=Date.now()+'',t0=Date.now();let done=0,ok=0,i=0;const errs=[];
+ $('pt').textContent=t('Отправляю');$('errs').textContent='';$('keep').hidden=$('stop').hidden=false;$('more').hidden=true;
+ const draw=()=>{let b=done;for(const v of cur.values())b+=v;const p=all?Math.min(100,Math.floor(100*b/all)):0,s=(Date.now()-t0)/1e3,v=b/Math.max(s,.1),left=Math.round((all-b)/Math.max(v,1));
+  $('big').textContent=p+' %';$('fill').style.width=p+'%';$('st').textContent=ok+' '+t('из')+' '+files.length+(s>2?' · '+size(v)+'/'+t('с')+(left>1?' · '+(left<60?left+' '+t('с'):Math.ceil(left/60)+' '+t('мин')):''):'')};
+ const tm=setInterval(draw,300);const one=async()=>{while(i<files.length&&!stop){const f=files[i++];for(let n=0;;n++){try{await put(f,batch,files.length,b=>cur.set(f,Math.min(b,f.size)));ok++;break}
+  catch(e){if(stop)break;if(e||n==2){errs.push(f.name+' — '+(e||t('связь оборвалась')));break}cur.delete(f);await new Promise(r=>setTimeout(r,1500))}}cur.delete(f);done+=f.size}};
+ await Promise.all([one(),one(),one()]);clearInterval(tm);const s=(Date.now()-t0)/1e3;$('keep').hidden=$('stop').hidden=true;$('more').hidden=false;
+ $('pt').textContent=t(stop?'Остановлено':errs.length?'Не всё отправлено':'Готово');$('big').textContent=ok+' '+t('из')+' '+files.length;$('fill').style.width=100*ok/files.length+'%';
+ $('st').textContent=stop||errs.length?'':size(all)+' '+t('за')+' '+(s<60?Math.max(1,Math.round(s))+' '+t('с'):Math.round(s/60)+' '+t('мин'));
+ $('errs').textContent=errs.slice(0,20).join('\n')}
+$('stop').onclick=()=>{stop=true;for(const x of live)x.abort()};$('more').onclick=()=>show(items.length&&sel.size?(sel.clear(),cells.forEach(c=>c.classList.remove('on')),upd(),'gal'):'home');
+</script></html>

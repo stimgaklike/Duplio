@@ -27,6 +27,8 @@ import app  # noqa: E402
 import e2e_isolate  # noqa: E402,F401  — рабочие папки всех вкладок временные
 import dlcore  # noqa: E402
 import dups_page  # noqa: E402
+import phone_page  # noqa: E402
+import phonecore  # noqa: E402
 import ui_util  # noqa: E402
 import updater  # noqa: E402
 
@@ -382,6 +384,46 @@ pump(0.2)
 scan_widgets("скачать: готово")
 w.grab().save(os.path.join(shots, "en_download.png"))
 dl.kind_btns["video"].click()
+# «С телефона»: выключен, включён, нет сети, ход, итог, вопросы
+ph = w.phone
+w.tabs.setCurrentWidget(ph)
+pump(0.2)
+scan_widgets("с телефона: выключен")
+ph.folder.setText(os.path.join(root, "phone"))
+ph._folder_edited()
+phonecore.Receiver.start.__defaults__ = (18785,)         # не порт настоящего приёма
+phone_page.lan_address = lambda: ""
+ph.toggle()
+scan_widgets("с телефона: нет сети")
+phone_page.lan_address = lambda: "127.0.0.1"
+ph.turn_on()
+pump(0.2)
+scan_widgets("с телефона: код")
+w.grab().save(os.path.join(shots, "en_phone.png"))
+ph._phone_seen()
+scan_widgets("с телефона: на связи")
+ph.rc._begin("k", "b", 2)
+ph._tick()
+scan_widgets("с телефона: ход")
+said.extend(x for x in (w.busy_note() or ()) if isinstance(x, str))
+ph.forget()
+ph.toggle()
+ph._got(put("phone/photo.jpg", b"1"), 1)
+ph._flush()
+ph._done(1, 1, 2)
+scan_widgets("с телефона: список")
+ph._done(1, 1, 1)
+ph.folder.setText("x")
+ph._folder_edited()
+ph.clear_list()
+scan_widgets("с телефона: итог")
+w.hide()
+w._phone_finished(1, 1, root)
+w.show()
+for t in tray_said:
+    if CYR.search(t):
+        found.setdefault(t, "трей")
+said.append(phone_page.default_folder().rsplit(os.sep, 1)[1])
 for page in (w.compress, w.convert, w.meta, w.settings):
     w.tabs.setCurrentWidget(page)
     pump(0.3)

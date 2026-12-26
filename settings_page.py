@@ -9,6 +9,7 @@ import convcore
 import i18n
 import logs
 import settings
+import startup
 import ui_util as U
 from i18n import tr
 from version import VERSION
@@ -138,6 +139,13 @@ class SettingsPage(QScrollArea):
             self.close_radios[value] = r
             root.addWidget(r)
 
+        self.autostart = QCheckBox(tr("Запускать вместе с Windows — значком у часов"))
+        self.autostart.setChecked(startup.enabled())
+        self.autostart.toggled.connect(self._autostart)
+        self.autostart.setVisible(startup.available())       # из исходников запускать нечего
+        root.addSpacing(8)
+        root.addWidget(self.autostart)
+
         root.addSpacing(8)
         root.addWidget(U.label(tr("Обновления"), "h2"))
         upd, ul = U.card()
@@ -195,6 +203,15 @@ class SettingsPage(QScrollArea):
     def _lang_picked(self, key):
         self._set("lang", key, None)
         self._show_lang_note(key != self._lang_at_start)
+
+    def _autostart(self, on):
+        try:
+            startup.set_enabled(on)
+        except OSError as e:
+            U.warn(self, tr("Не получилось: {err}", err=e.strerror or e))
+            self.autostart.blockSignals(True)
+            self.autostart.setChecked(startup.enabled())
+            self.autostart.blockSignals(False)
 
     def show_close_action(self):
         """Обновить переключатель после «Больше не спрашивать» в окне закрытия."""

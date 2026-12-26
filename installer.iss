@@ -57,6 +57,10 @@ Source: "dist\Duplio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 Name: "{autoprograms}\Duplio"; Filename: "{app}\Duplio.exe"
 Name: "{autodesktop}\Duplio"; Filename: "{app}\Duplio.exe"; Tasks: desktopicon
 
+[Registry]
+; «Запускать вместе с Windows» включают в «Настройках» — здесь только убрать запись при удалении.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Duplio"; Flags: uninsdeletevalue dontcreatekey
+
 [Run]
 ; После обычной установки — галочка «Запустить Duplio»; после тихого обновления из программы — запуск сразу.
 Filename: "{app}\Duplio.exe"; Description: "{cm:LaunchProgram,Duplio}"; Flags: nowait postinstall

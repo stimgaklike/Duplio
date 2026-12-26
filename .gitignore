@@ -5,3 +5,5 @@ __pycache__/
 *.pyc
 branding/*.tmp
 third_party/
+phone/*.apk
+phone/*.apk.version

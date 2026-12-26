@@ -38,6 +38,10 @@ DEFAULTS = {
     "dl_agreed": False,          # человек прочитал, что можно скачивать, и поставил галочку
     "dl_allowed": False,         # человек разрешил скачать yt-dlp
     "dl_checked": 0,             # когда последний раз проверяли новую версию yt-dlp
+    "phone_on": False,           # «С телефона»: приём включён (остаётся включённым и после перезапуска)
+    "phone_folder": "",          # пусто — «С телефона» на рабочем столе
+    "phone_folders": [],         # недавние папки, свежая первой: их телефон предлагает на выбор
+    "phone_token": "",           # код в адресе; телефон его помнит, новый — «Отключить телефоны»
     "convert_folder": "",
     "convert_preset": "groups",  # groups — «Подобрать для каждого», иначе ключ convcore.PRESETS
     "convert_custom": {},        # «Свой»: convcore.Target.as_dict(); неверное внутри чинит Target.from_dict
@@ -88,7 +92,7 @@ def sanitize(data):
         data["kinds"] = list(DEFAULTS["kinds"])
     if not isinstance(data.get("convert_custom"), dict):
         data["convert_custom"] = {}
-    for key in ("tray_hint_shown", "check_updates", "dl_agreed", "dl_allowed", "convert_beside"):
+    for key in ("tray_hint_shown", "check_updates", "dl_agreed", "dl_allowed", "convert_beside", "phone_on"):
         if not isinstance(data.get(key), bool):
             data[key] = DEFAULTS[key]
     ck = data.get("compress_kinds")
@@ -97,9 +101,13 @@ def sanitize(data):
     mg = data.get("meta_groups")
     if not isinstance(mg, list) or not set(mg) <= META_GROUPS:
         data["meta_groups"] = list(DEFAULTS["meta_groups"])
-    for key in ("last_folder", "compress_folder", "meta_folder", "meta_copies", "dl_folder", "convert_folder"):
+    for key in ("last_folder", "compress_folder", "meta_folder", "meta_copies", "dl_folder", "convert_folder",
+                "phone_folder", "phone_token"):
         if not isinstance(data.get(key), str):
             data[key] = ""
+    pf = data.get("phone_folders")
+    if not isinstance(pf, list) or not all(isinstance(p, str) for p in pf):
+        data["phone_folders"] = []
     for key in ("last_update_check", "dl_checked"):
         if not isinstance(data.get(key), (int, float)) or isinstance(data.get(key), bool):
             data[key] = 0

@@ -23,6 +23,7 @@ import i18n
 import logs
 import metacore
 import settings
+import startup
 import theme
 import ui_util as U
 import updater
@@ -197,6 +198,7 @@ class MainWindow(QMainWindow):
         from download_page import DownloadPage
         from dups_page import DupsPage
         from meta_page import MetaPage
+        from phone_page import PhonePage
         from settings_page import SettingsPage
         from thumbs import Thumbs
         U.install_hand_cursor(QApplication.instance())     # до создания вкладок: их кнопки тоже получат «пальчик»
@@ -225,12 +227,15 @@ class MainWindow(QMainWindow):
         self.convert = ConvertPage(cfg, self.colors)
         self.meta = MetaPage(cfg, self.colors)
         self.download = DownloadPage(cfg, self.colors)
+        self.phone = PhonePage(cfg, self.colors, resource(os.path.join("phone", "page.html")),
+                               resource(os.path.join("phone", "Duplio.apk")))
         self.settings = SettingsPage(cfg)
         self.tabs.addTab(self.dups, tr("Дубликаты"))
         self.tabs.addTab(self.compress, tr("Сжатие"))
         self.tabs.addTab(self.convert, tr("Конвертация"))
         self.tabs.addTab(self.meta, tr("Метаданные"))
         self.tabs.addTab(self.download, tr("Скачать"))
+        self.tabs.addTab(self.phone, tr("С телефона"))
         self.tabs.addTab(self.settings, tr("Настройки"))
         col.addWidget(self.tabs, 1)
         self.setCentralWidget(central)
@@ -262,6 +267,10 @@ class MainWindow(QMainWindow):
         self.download.title_changed.connect(self._title)
         self.download.settings_changed.connect(lambda: settings.save(self.cfg))
         self.download.send.connect(self._send_to)
+        self.phone.title_changed.connect(self._title)
+        self.phone.settings_changed.connect(lambda: settings.save(self.cfg))
+        self.phone.send.connect(self._send_to)
+        self.phone.finished.connect(self._phone_finished)
         self.settings.theme_changed.connect(self.apply_theme)
         self.settings.restart_requested.connect(self.restart)
         self.settings.check_updates_requested.connect(lambda: self.check_updates(manual=True))
@@ -375,18 +384,33 @@ class MainWindow(QMainWindow):
         self.act_stop_compress = menu.addAction(tr("Остановить сжатие"), self.compress.stop)
         self.act_stop_convert = menu.addAction(tr("Остановить конвертацию"), self.convert.stop)
         self.act_stop_meta = menu.addAction(tr("Остановить работу с метаданными"), self.meta.stop)
+        self.act_phone = menu.addAction(tr("Принимать с телефона"), self.phone.toggle)
+        self.act_phone.setCheckable(True)
+        menu.addSeparator()
         menu.addAction(tr("Выход"), self.quit_app)
         menu.aboutToShow.connect(lambda: (self.act_stop.setVisible(self.dups.busy),
                                           self.act_stop_compress.setVisible(self.compress.busy),
                                           self.act_stop_convert.setVisible(self.convert.busy),
-                                          self.act_stop_meta.setVisible(self.meta.busy)))
+                                          self.act_stop_meta.setVisible(self.meta.busy),
+                                          self.act_phone.setChecked(bool(self.cfg.get("phone_on")))))
         self.tray_menu = menu
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(
             lambda reason: self.bring_back() if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick)
             else None)
-        self.tray.messageClicked.connect(self.bring_back)
+        self.tray_opens = ""                    # папка, которую откроет щелчок по уведомлению; пусто — окно
+        self.tray.messageClicked.connect(self._tray_clicked)
         self.tray.show()
+
+    def _notify(self, title, text, opens=""):
+        self.tray_opens = opens
+        self.tray.showMessage(title, text, self.icon, 8000)
+
+    def _tray_clicked(self):
+        if self.tray_opens and os.path.isdir(self.tray_opens):
+            U.open_file(self.tray_opens)
+        else:
+            self.bring_back()
 
     def _title(self, text):
         self.setWindowTitle(text)
@@ -405,7 +429,7 @@ class MainWindow(QMainWindow):
                       size=dupcore.human_size(size))
         else:
             text = tr("Точных копий не нашлось.")
-        self.tray.showMessage(tr("Поиск завершён"), text, self.icon, 8000)
+        self._notify(tr("Поиск завершён"), text)
 
     def _compress_finished(self, ready, size):
         if self.isVisible() and not self.isMinimized():
@@ -415,13 +439,19 @@ class MainWindow(QMainWindow):
                       size=dupcore.human_size(size))
         else:
             text = tr("Сжимать нечего: файлы уже сжаты хорошо.")
-        self.tray.showMessage(tr("Сжатие подготовлено"), text, self.icon, 8000)
+        self._notify(tr("Сжатие подготовлено"), text)
 
     def _convert_finished(self, ready, _size):
         if self.isVisible() and not self.isMinimized():
             return
         text = tr("Новые файлы готовы: {n}.", n=i18n.num(ready)) if ready else tr("Конвертировать нечего.")
-        self.tray.showMessage(tr("Конвертация подготовлена"), text, self.icon, 8000)
+        self._notify(tr("Конвертация подготовлена"), text)
+
+    def _phone_finished(self, n, size, folder):
+        if self.isVisible() and not self.isMinimized():
+            return
+        self._notify(tr("Принято с телефона"), tr("Файлов: {n} · {size}. Щёлкни, чтобы открыть папку.", n=i18n.num(n),
+                                                  size=dupcore.human_size(size)), folder)
 
     def busy_note(self):
         """Что пропадёт при выходе: (текст для окна крестика, вопрос, кнопка «не закрывать») или None."""
@@ -442,6 +472,11 @@ class MainWindow(QMainWindow):
                        "останется в папке."),
                     tr("Идёт скачивание. Закрыть программу и остановить его? Уже скачанное останется в папке."),
                     tr("Продолжить скачивание"))
+        if self.phone.busy:
+            return (tr("Сейчас идёт приём с телефона — если закрыть программу, он остановится. Принятое останется "
+                       "в папке."),
+                    tr("Идёт приём с телефона. Закрыть программу и остановить его? Принятое останется в папке."),
+                    tr("Продолжить приём"))
         if self.meta.busy:
             return (tr("Сейчас идёт работа с метаданными — если закрыть программу, она остановится. "
                        "Уже готовые файлы останутся готовыми."),
@@ -497,9 +532,9 @@ class MainWindow(QMainWindow):
             e.ignore()
             self.hide()
             if not self.cfg.get("tray_hint_shown"):
-                self.tray.showMessage(U.APP_TITLE, tr("Программа свёрнута в трей и продолжает работать. Открыть — "
-                                                      "щелчок по значку, выйти — правой кнопкой → «Выход». "
-                                                      "Поменять можно в «Настройках»."), self.icon, 8000)
+                self._notify(U.APP_TITLE, tr("Программа свёрнута в трей и продолжает работать. Открыть — "
+                                             "щелчок по значку, выйти — правой кнопкой → «Выход». "
+                                             "Поменять можно в «Настройках»."))
                 self.cfg["tray_hint_shown"] = True
                 settings.save(self.cfg)
             return
@@ -508,6 +543,7 @@ class MainWindow(QMainWindow):
         for page in (self.compress, self.convert, self.download):
             if page.cancel:
                 page.cancel.set()
+        self.phone.shutdown()
         self.meta.finish_before_exit()          # замену, начатую на «Метаданных», не обрываем на середине
         compcore.clean_work()                   # сжатые копии, которые не заменили оригиналы, больше не нужны
         convcore.clean_work()
@@ -555,7 +591,7 @@ class MainWindow(QMainWindow):
         dirs = [p for p in paths if os.path.isdir(p)]
         files = [p for p in paths if not os.path.isdir(p)]
         media = compcore.wanted_ext({"photo", "video"})
-        if cur is self.settings or cur is self.download:       # там папок не берут — как с «Настроек»
+        if cur in (self.settings, self.download, self.phone):  # там папок не берут — как с «Настроек»
             cur = self.compress if files and not dirs and all(
                 os.path.splitext(p)[1].lower() in media for p in files) else self.dups
         if cur.busy:
@@ -592,7 +628,7 @@ class MainWindow(QMainWindow):
                 tr("Остальные файлы в папках не трону. Сжатые копии начну готовить по кнопке."))
 
     def _send_to(self, key, paths):
-        """Скачанное — во вкладку «Сжатие» / «Конвертация» / «Метаданные»: только эти файлы, запуск — кнопкой там."""
+        """Скачанное или принятое — во вкладку «Сжатие» / «Конвертация» / «Метаданные»: только эти файлы, запуск — кнопкой там."""
         page = {"compress": self.compress, "convert": self.convert, "meta": self.meta}[key]
         if not paths:
             return
@@ -601,7 +637,7 @@ class MainWindow(QMainWindow):
                 tr("работа с метаданными")
             U.warn(self, tr("Сейчас идёт {what} — дождись конца или останови его.", what=what))
             return
-        log.info("Скачанное → %s: %d", type(page).__name__, len(paths))
+        log.info("Файлы → %s: %d", type(page).__name__, len(paths))
         self.tabs.setCurrentWidget(page)
         page.use_files(paths)
 
@@ -624,6 +660,9 @@ class MainWindow(QMainWindow):
         self.drop_hint.show()
 
     def dragEnterEvent(self, e):
+        if e.source() is not None:                # тащат наш же список («С телефона») — наружу, а не к нам
+            e.ignore()
+            return
         paths = self.dropped_paths(e.mimeData())
         if not paths:
             e.ignore()
@@ -722,7 +761,8 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(U.APP_TITLE)
     app.setQuitOnLastWindowClosed(False)            # окно может прятаться в трей
-    args = [a for a in sys.argv[1:] if a != "--scan"]
+    in_tray = startup.ARG in sys.argv[1:]           # запуск вместе с Windows: только значок у часов
+    args = [a for a in sys.argv[1:] if a not in ("--scan", startup.ARG)]
     folder = args[0] if args and os.path.isdir(args[0]) else ""
     autostart = "--scan" in sys.argv[1:]
     if already_running(folder):
@@ -739,7 +779,8 @@ def main():
     dlcore.clean_work()
     win = MainWindow(cfg)
     win.server = listen(win)
-    win.show()
+    if not in_tray or not QSystemTrayIcon.isSystemTrayAvailable():
+        win.show()
     theme.dark_title_bar(win, win.mode == "dark")
     # Duplio.exe "E:\Фото" или перетащить папку на значок — папка подставится, поиск — кнопкой.
     # Duplio.exe --scan "E:\Фото" — сразу начать поиск.
