@@ -39,6 +39,7 @@ root = tempfile.mkdtemp(prefix="dup_en_")
 atexit.register(shutil.rmtree, root, True)          # убрать и при обрыве прогона
 said = []
 ui_util.ask_yes_no = lambda parent, text, **k: said.append(text) or True
+ui_util.ask_agree = lambda parent, title, text, check, yes: said.extend([title, text, check, yes]) or True
 ui_util.info = lambda parent, text: said.append(text)
 ui_util.warn = lambda parent, text: said.append(text)
 ui_util.reveal = lambda path: None                        # не открывать настоящий Проводник
@@ -359,6 +360,9 @@ dlcore.TOOLS = os.path.join(root, "tools")
 dl = w.download
 dl.folder.setText(os.path.join(root, "dl"))
 cfg["dl_checked"] = time.time()
+agree = ui_util.agree_dialog(w, "", "", "", "")          # подсказка у недоступной кнопки — тоже перевод
+said.append(agree[2].property(ui_util.WHY))
+agree[0].deleteLater()
 w.tabs.setCurrentWidget(dl)
 dl.links.setPlainText("https://example.com/v/ok\nhttps://example.com/v/playlist\nhttps://example.com/v/drm\n"
                       "https://example.com/v/js\nhttps://example.com/v/forbid_always")

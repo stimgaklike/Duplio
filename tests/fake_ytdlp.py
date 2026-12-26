@@ -41,7 +41,7 @@ if key == "js":
           "runtime has been deprecated")
     print("ERROR: [youtube] js: Requested format is not available")
     sys.exit(1)
-if key == "forbid_always" or (key == "forbid" and "--impersonate" not in args):
+if key in ("forbid", "forbid_always") and "--impersonate" not in args:      # «браузеру» отдал бы — но мы не притворяемся
     print("ERROR: [generic] forbid: Unable to download webpage: HTTP Error 403: Forbidden")
     sys.exit(1)
 if key == "unsupported":

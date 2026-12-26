@@ -21,8 +21,9 @@ tmp_cfg = tempfile.mkdtemp(prefix="dup_cfg_")
 atexit.register(shutil.rmtree, tmp_cfg, True)          # убрать и при обрыве прогона
 settings.DIR, settings.PATH = tmp_cfg, os.path.join(tmp_cfg, "settings.json")
 
+from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtGui import QColor, QGuiApplication  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton  # noqa: E402
+from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QLineEdit, QPushButton  # noqa: E402
 
 qapp = QApplication(sys.argv)
 
@@ -136,7 +137,7 @@ def layout_problems():
 
 pump(0.5)
 tabs = [w.tabs.tabText(i) for i in range(w.tabs.count())]
-check(tabs[-2:] == ["Скачать", "Настройки"], f"вкладка «Скачать» перед «Настройками» ({tabs})")
+check("Скачать" in tabs and tabs[-1] == "Настройки", f"вкладка «Скачать» есть, «Настройки» последние ({tabs})")
 check(d.stack.currentIndex() == 0 and "появятся" in d.empty.text(), "пустой список — подсказка, что тут будет")
 check(not d.btn_start.isEnabled() and d.btn_start.property(ui_util.WHY), "«Скачать» без ссылки недоступна и "
       "объясняет почему")
@@ -211,7 +212,52 @@ check(d.links.toPlainText() == "https://example.com/v/ok\nhttps://example.com/v/
       f"«Вставить» берёт из буфера только ссылки ({d.links.toPlainText()!r})")
 check(d.btn_start.isEnabled(), "со ссылкой «Скачать» доступна")
 d.links.appendPlainText("https://example.com/v/forbid_always\nhttps://example.com/v/drm")
-d.start()
+
+
+def in_agree(action):
+    """Нажать «Скачать» и в открывшемся настоящем окне условия сделать action(окно, галочка, кнопка)."""
+    seen = []
+
+    def act():
+        dlg = QApplication.activeModalWidget()
+        if dlg is None:
+            return
+        yes = next(b for b in dlg.findChildren(QPushButton) if b.objectName() == "accent")
+        seen.append(True)
+        try:
+            action(dlg, dlg.findChild(QCheckBox), yes)
+        finally:
+            if dlg.isVisible():
+                dlg.reject()
+    QTimer.singleShot(300, act)
+    d.start()
+    return bool(seen)
+
+
+def refuse(dlg, box, yes):
+    check(not box.isChecked() and not yes.isEnabled() and yes.property(ui_util.WHY),
+          "условие: галочка не стоит, «Продолжить» недоступна и объясняет почему")
+    bad = [x.text()[:25] for x in dlg.findChildren(QLabel) if x.wordWrap() and x.height() < x.heightForWidth(x.width())]
+    check(not bad and box.width() >= box.sizeHint().width(), f"условие: текст виден целиком {bad}")
+    dlg.grab().save(os.path.join(shots, "qt_dl_agree.png"))
+    yes.click()
+    check(dlg.isVisible(), "условие: без галочки не пройти")
+
+
+def accept(dlg, box, yes):
+    box.click()
+    check(yes.isEnabled(), "условие: с галочкой «Продолжить» доступна")
+    dlg.grab().save(os.path.join(shots, "qt_dl_agree_on.png"))
+    yes.click()
+
+
+links_before = d.links.toPlainText()
+check(in_agree(refuse), "перед первым скачиванием — окно «Что можно скачивать»")
+check(not d.busy and not answers and not cfg.get("dl_agreed") and d.links.toPlainText() == links_before,
+      "отказался — ничего не качается, ссылки на месте, согласие не записано")
+check(in_agree(accept), "в следующий раз спрошено снова")
+check(settings.load()["dl_agreed"] is True, "согласие записано в настройки")
+ui_util.ask_agree = lambda *a, **k: answers.append(("agree", "")) or False      # спросит ещё раз — не скачается
 check(any("yt-dlp" in t and "github.com/yt-dlp" in t for k, t in answers), "перед первым скачиванием спрошено "
       "разрешение скачать yt-dlp, и сказано откуда")
 check(cfg.get("dl_allowed") is True, "разрешение запомнено")
@@ -288,6 +334,8 @@ d.start()
 check(wait(lambda: not d.busy, 30) and cfg.get("dl_folder") == typed and settings.load()["dl_folder"] == typed,
       f"вписанная папка запомнена и записана в настройки ({cfg.get('dl_folder')})")
 d.clear_list()
+
+check(not any(k == "agree" for k, t in answers), "условие показано один раз")
 
 # окно минимального размера
 w.resize(w.minimumWidth(), w.minimumHeight())

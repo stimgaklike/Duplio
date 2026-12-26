@@ -173,9 +173,8 @@ class Download(Base):
         self.assertEqual(again.state, "had")
         self.assertEqual(os.listdir(self.out), ["Клип ok [ok].mp3"])
 
-    def test_blocked_site_retried_as_chrome(self):
-        self.assertEqual(self.get("forbid").state, "done")
-        it = self.get("forbid_always")
+    def test_blocked_site_is_not_asked_again_as_chrome(self):
+        it = self.get("forbid")                     # поддельный сайт «браузеру» отдал бы видео
         self.assertEqual(it.state, "failed")
         self.assertEqual(it.error, "Сайт не отдал видео. Проверь, что оно открывается в браузере.")
         self.assertIn("403", it.tech)

@@ -269,7 +269,6 @@ REASONS = [
      "Нет связи с сайтом. Проверь интернет."),
     (re.compile(r"Requested format is not available", re.I), "Такого качества у видео нет — выбери «Лучшее»."),
 ]
-BLOCKED = re.compile(r"HTTP Error (403|410)|403: Forbidden|410: Gone", re.I)
 
 
 def reason(lines):
@@ -364,7 +363,7 @@ def probe(url, cancel=None):
     return [(data.get("webpage_url") or url, data.get("title") or "", 0)]
 
 
-def args_for(item, home, impersonate=False):
+def args_for(item, home):
     """Ключи yt-dlp для одного видео. home — куда ляжет готовый файл; куски по ходу — в рабочей папке."""
     a = BASE + ["--newline", "--progress", "--progress-template", "download:" + MARK + PROGRESS,
                 "--print", "after_move:" + DONE + "%(filepath)s", "--no-simulate",
@@ -385,8 +384,6 @@ def args_for(item, home, impersonate=False):
         h = item.quality
         a += ["-f", "bv*+ba/b" if h == "best" else f"bv*[height<={h}]+ba/b[height<={h}]",
               "--merge-output-format", "mp4/mkv"]
-    if impersonate:
-        a += ["--impersonate", "chrome"]
     return a + ["--", item.url]
 
 
@@ -422,7 +419,7 @@ def parse_progress(item, line):
 def download(item, folder, on_change=None, cancel=None):
     """Скачать одно видео в folder; item заполняется по ходу (on_change(item) — после каждого шага).
 
-    Сайт ответил 403/410 — одна повторная попытка с маскировкой под Chrome (так проверяют «живой ли браузер»).
+    Сайт отказал (403/410) — так и говорим: второй раз, под видом браузера, не просим.
     Файл с тем же именем уже лежит в папке — не качается заново (state "had").
 
     Звук готовится в своей рабочей папке и только потом переносится в folder: иначе yt-dlp принимал уже
@@ -433,37 +430,34 @@ def download(item, folder, on_change=None, cancel=None):
     on_change = on_change or (lambda it: None)
     home = tempfile.mkdtemp(prefix="audio_", dir=WORK) if item.kind == "audio" else folder
     try:
-        for impersonate in (False, True):
-            lines, seen = [], {"downloading": False}
-            item.state, item.error, item.path, item.stage = "work", "", "", "download"
-            on_change(item)
+        lines, seen = [], {"downloading": False}
+        item.state, item.error, item.path, item.stage = "work", "", "", "download"
+        on_change(item)
 
-            def line(ln):
-                if parse_progress(item, ln):
-                    seen["downloading"] |= item.stage == "download"
-                    on_change(item)
-                elif ln.startswith(DONE):
-                    item.path = ln[len(DONE):].strip()
-                elif ln.strip():
-                    lines.append(ln)
-            try:
-                code = _run(args_for(item, home, impersonate), line, cancel)
-            except Cancelled:
-                item.state, item.stage = "stopped", ""
+        def line(ln):
+            if parse_progress(item, ln):
+                seen["downloading"] |= item.stage == "download"
                 on_change(item)
-                raise
-            if code == 0 and item.path and os.path.exists(item.path):
-                item.state = "done" if seen["downloading"] else "had"
-                if home != folder:
-                    _move_in(item, folder)
-                item.stage, item.percent = "", 100.0
-                item.total = os.path.getsize(item.path)
-                if not item.title:
-                    item.title = os.path.splitext(os.path.basename(item.path))[0]
-                on_change(item)
-                return item
-            if impersonate or not any(BLOCKED.search(ln) for ln in lines):
-                break
+            elif ln.startswith(DONE):
+                item.path = ln[len(DONE):].strip()
+            elif ln.strip():
+                lines.append(ln)
+        try:
+            code = _run(args_for(item, home), line, cancel)
+        except Cancelled:
+            item.state, item.stage = "stopped", ""
+            on_change(item)
+            raise
+        if code == 0 and item.path and os.path.exists(item.path):
+            item.state = "done" if seen["downloading"] else "had"
+            if home != folder:
+                _move_in(item, folder)
+            item.stage, item.percent = "", 100.0
+            item.total = os.path.getsize(item.path)
+            if not item.title:
+                item.title = os.path.splitext(os.path.basename(item.path))[0]
+            on_change(item)
+            return item
         item.error, item.tech = reason(lines)
         item.state, item.stage = "failed", ""
         on_change(item)

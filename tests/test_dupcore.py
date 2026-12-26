@@ -348,13 +348,13 @@ class SettingsFile(unittest.TestCase):
 
     def test_bad_download_values_fall_back_to_defaults(self):
         import settings
-        keys = ("dl_kind", "dl_quality", "dl_audio", "dl_allowed", "dl_checked", "dl_folder")
+        keys = ("dl_kind", "dl_quality", "dl_audio", "dl_agreed", "dl_allowed", "dl_checked", "dl_folder")
         bad = settings.sanitize(dict(settings.DEFAULTS, dl_kind="всё", dl_quality=1080, dl_audio="wav",
-                                     dl_allowed="да", dl_checked=True, dl_folder=None))
-        self.assertEqual(tuple(bad[k] for k in keys), ("video", "best", "mp3", False, 0, ""))
+                                     dl_agreed="да", dl_allowed="да", dl_checked=True, dl_folder=None))
+        self.assertEqual(tuple(bad[k] for k in keys), ("video", "best", "mp3", False, False, 0, ""))
         good = settings.sanitize(dict(settings.DEFAULTS, dl_kind="audio", dl_quality="720", dl_audio="m4a",
-                                      dl_allowed=True, dl_checked=1_700_000_000.5, dl_folder=r"E:\Видео"))
-        self.assertEqual(tuple(good[k] for k in keys), ("audio", "720", "m4a", True, 1_700_000_000.5, r"E:\Видео"))
+                                      dl_agreed=True, dl_allowed=True, dl_checked=1_700_000_000.5, dl_folder=r"E:\Видео"))
+        self.assertEqual(tuple(good[k] for k in keys), ("audio", "720", "m4a", True, True, 1_700_000_000.5, r"E:\Видео"))
 
     def test_convert_choice_survives_restart(self):
         """Выбор «Конвертации» — тот же после перезапуска: load() берёт только ключи из DEFAULTS."""

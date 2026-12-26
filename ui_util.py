@@ -55,6 +55,44 @@ def ask_close(parent, busy=False):
     return choice["v"], remember.isChecked() and choice["v"] is not None
 
 
+def agree_dialog(parent, title, text, check, yes):
+    """Окно с условием: кнопка yes доступна, только когда стоит галочка. Возвращает (окно, галочка, кнопка)."""
+    from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QPushButton
+    dlg = QDialog(parent)
+    dlg.setWindowTitle(APP_TITLE)
+    lay = QVBoxLayout(dlg)
+    lay.setContentsMargins(22, 18, 22, 18)
+    lay.setSpacing(12)
+    lay.addWidget(label(title, "h2"))
+    body = label(text, wrap=True)
+    body.setFixedWidth(460)
+    body.setMinimumHeight(body.heightForWidth(460))
+    lay.addWidget(body)
+    box = QCheckBox(check)
+    lay.addWidget(box)
+    row = QHBoxLayout()
+    row.addStretch()
+    b_no = QPushButton(tr("Отмена"))
+    b_no.clicked.connect(dlg.reject)
+    b_yes = QPushButton(yes, objectName="accent")
+    b_yes.setDefault(True)
+    b_yes.clicked.connect(dlg.accept)
+    row.addWidget(b_no)
+    row.addWidget(b_yes)
+    lay.addLayout(row)
+
+    def sync(on):
+        b_yes.setEnabled(on)
+        why(b_yes, "" if on else tr("Сначала поставь галочку."))
+    box.toggled.connect(sync)
+    sync(False)
+    return dlg, box, b_yes
+
+
+def ask_agree(parent, title, text, check, yes):
+    return bool(agree_dialog(parent, title, text, check, yes)[0].exec())
+
+
 def info(parent, text):
     box = QMessageBox(QMessageBox.Information, APP_TITLE, text, parent=parent)
     box.addButton(tr("Понятно"), QMessageBox.AcceptRole)

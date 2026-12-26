@@ -35,6 +35,7 @@ DEFAULTS = {
     "dl_kind": "video",          # video / audio
     "dl_quality": "best",        # best / 1080 / 720 / 480
     "dl_audio": "mp3",           # mp3 / m4a
+    "dl_agreed": False,          # человек прочитал, что можно скачивать, и поставил галочку
     "dl_allowed": False,         # человек разрешил скачать yt-dlp
     "dl_checked": 0,             # когда последний раз проверяли новую версию yt-dlp
     "convert_folder": "",
@@ -87,7 +88,7 @@ def sanitize(data):
         data["kinds"] = list(DEFAULTS["kinds"])
     if not isinstance(data.get("convert_custom"), dict):
         data["convert_custom"] = {}
-    for key in ("tray_hint_shown", "check_updates", "dl_allowed", "convert_beside"):
+    for key in ("tray_hint_shown", "check_updates", "dl_agreed", "dl_allowed", "convert_beside"):
         if not isinstance(data.get(key), bool):
             data[key] = DEFAULTS[key]
     ck = data.get("compress_kinds")

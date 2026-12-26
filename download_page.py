@@ -310,6 +310,8 @@ class DownloadPage(QWidget):
         if not urls:
             U.warn(self, tr("Вставь ссылку на видео — она начинается с https://"))
             return
+        if not self._agreed():
+            return
         folder = self.folder_path()
         try:
             os.makedirs(folder, exist_ok=True)
@@ -328,6 +330,19 @@ class DownloadPage(QWidget):
         log.info("Скачать: %d %s · %s · %s", len(items), "ссылок", kind, folder)
         if not self.busy:
             self._run(folder)
+
+    def _agreed(self):
+        """Перед самым первым скачиванием — что можно скачивать; с галочкой, один раз."""
+        if self.cfg.get("dl_agreed"):
+            return True
+        ok = U.ask_agree(self, tr("Что можно скачивать"),
+                         tr("Скачивай только то, на что у тебя есть право: свои видео, видео со свободной лицензией "
+                            "или с разрешения автора.\n\nСайт может запрещать скачивание в своих правилах. Duplio "
+                            "не снимает защиту от копирования (DRM) и не связан с этими сайтами."),
+                         check=tr("Понимаю и сам отвечаю за то, что скачиваю"), yes=tr("Продолжить"))
+        if ok:
+            self._save("dl_agreed", True)
+        return ok
 
     def _allow_tool(self):
         """yt-dlp ещё нет — спросить разрешения скачать его (один раз)."""
