@@ -325,6 +325,7 @@ class DownloadPage(QWidget):
         self.tree.setUniformRowHeights(True)
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tree.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        U.Deselect(self.tree)
         self.row_look = DlRow(self)
         self.tree.setItemDelegate(self.row_look)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -397,8 +398,8 @@ class DownloadPage(QWidget):
     def _folder_menu(self):
         menu = QMenu(self)
         menu.addAction(tr("Открыть папку"), self.open_folder)
-        menu.addAction(tr("Выбрать другую…"), self.choose)
-        menu.exec(self.folder_btn.mapToGlobal(QPoint(0, self.folder_btn.height() + 6)))
+        menu.addAction(tr("Выбрать другую"), self.choose)
+        U.drop(menu, self.folder_btn)
 
     def choose(self):
         start = self.folder_path() if os.path.isdir(self.folder_path()) else os.path.expanduser("~")
@@ -847,7 +848,7 @@ class DownloadPage(QWidget):
     def _all_menu(self):
         menu = QMenu(self)
         self._send_menu(menu, None)
-        menu.exec(self.btn_all.mapToGlobal(QPoint(0, self.btn_all.height() + 6)))
+        U.drop(menu, self.btn_all)
 
     def row_menu(self, item):
         """Что можно сделать со строкой; строка среди выделенных — со всеми выделенными."""

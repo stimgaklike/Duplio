@@ -371,14 +371,13 @@ c.show_skipped()
 check(any(a[0] == "info" and "уже сжат сильно" in a[1] for a in answers), "список несжатых с причинами")
 
 def progress_texts(run):
-    """Тексты окна хода (QProgressDialog), пока идёт run(): опрос раз в 50 мс из цикла окна."""
+    """Тексты окна хода (ui_util.Working), пока идёт run(): опрос раз в 50 мс из цикла окна."""
     from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QProgressDialog
     seen = []
 
     def sample():
         for d in QApplication.topLevelWidgets():
-            if isinstance(d, QProgressDialog) and d.isVisible():
+            if isinstance(d, ui_util.Working) and d.isVisible():
                 seen.append(d.labelText())
     timer = QTimer()
     timer.timeout.connect(sample)

@@ -236,7 +236,10 @@ QTextBrowser {{ background: {c['bg']}; border: 1px solid {c['border']}; border-r
 
 
 QDialog {{ background: {c['bg']}; }}
-QMessageBox {{ background: {c['surface']}; }}
+QDialog#modal {{ background: transparent; }}
+QDialog#modal QLabel#modalTitle {{ font-size: 19px; font-weight: 700; }}
+QDialog#modal QPushButton {{ padding: 9px 18px; }}
+QFrame#modalWarn {{ background: {c['tab_warn']}; border: none; border-radius: 10px; }}
 QMenu {{ background: {c['surface']}; border: 1px solid {c['border']}; padding: 4px; }}
 QMenu::item {{ padding: 6px 18px; border-radius: 4px; }}
 QMenu::item:selected {{ background: {c['selection']}; }}

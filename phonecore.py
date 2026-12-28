@@ -252,6 +252,7 @@ class Receiver:
         self.live.on_port = self._waits
         self.on_gallery = lambda phone, data: None              # список снимков телефона или перемены в нём
         self.on_thumbs = lambda phone, side, got: None         # картинки: номер → JPEG
+        self.loans = None                # gallerycore.Loans: файлы «посмотреть» — открыть или вставить
         self.on_log = lambda phone, text: None                 # журнал приложения с телефона
         self._forget()
 
@@ -704,7 +705,43 @@ def _handler(rc):
             rc.on_folder(path)
             self._reply(200, b"ok")
 
+        def _lend(self):
+            """Файл «посмотреть»: просили — ложится во временную папку, в приём и его счёт не попадает."""
+            size, i = self.headers.get("Content-Length", ""), self.headers.get("X-Id", "")
+            job = self.headers.get("X-Job", "")
+            if not re.fullmatch(r"\d{1,15}", size) or not re.fullmatch(r"\d{1,19}", i) or rc.loans is None:
+                self._reply(400)
+                return
+            size, i, whole = int(size), int(i), False
+            part = rc.loans.accept(job, i)
+            if part is None:
+                self._reply(409)
+                return
+            try:
+                if size > shutil.disk_usage(os.path.dirname(part)).free - FREE_LEFT:
+                    self._reply(507)
+                    return
+                left = size
+                with open(part, "wb") as f:
+                    while left:
+                        data = self._more(min(left, CHUNK))
+                        f.write(data)
+                        left -= len(data)
+                        rc._busy()
+                        if not rc.loans.step(job, len(data)):
+                            return                         # передумали: соединение закрывается, телефон это увидит
+                whole = True
+            except OSError as e:
+                log.info("С телефона: «посмотреть» не дошло (%s)", type(e).__name__)
+                return
+            finally:
+                rc.loans.end(job, i, part, whole)
+            self._reply(200, b"ok")
+
         def do_PUT(self):
+            if self.app and self._is("/lend"):
+                self._lend()
+                return
             if not self._is():
                 self._reply(404)
                 return

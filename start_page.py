@@ -301,6 +301,6 @@ def recent_button(page):
             menu.addAction(r["path"].replace("&", "&&"), lambda path=r["path"]: page.use_folder(path))
         if menu.isEmpty():
             menu.addAction(tr("Пока пусто")).setEnabled(False)
-        menu.exec(b.mapToGlobal(b.rect().bottomLeft()))
+        U.drop(menu, b)
     b.clicked.connect(show)
     return b

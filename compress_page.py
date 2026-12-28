@@ -618,10 +618,10 @@ class CompressPage(QWidget):
         top.addWidget(self.files_reset)
         self.btn_recent = start_page.recent_button(self)
         top.addWidget(self.btn_recent)
-        choose = GlyphButton(self.colors, "folder", tr("Папка…"))
+        choose = GlyphButton(self.colors, "folder", tr("Папка"))
         choose.clicked.connect(self.choose)
         top.addWidget(choose)
-        self.btn_files = QPushButton(tr("Файлы…"))
+        self.btn_files = QPushButton(tr("Файлы"))
         self.btn_files.clicked.connect(self.choose_files)
         top.addWidget(self.btn_files)
         root.addLayout(top)
@@ -915,7 +915,7 @@ class CompressPage(QWidget):
         else:
             root = self.folder.text().strip().strip('"')
             if not root or not os.path.isdir(root):
-                U.warn(self, tr("Такой папки нет. Нажми «Папка…» и укажи папку."))
+                U.warn(self, tr("Такой папки нет. Нажми «Папка» и укажи папку."))
                 return
         problem = self._not_ready()
         if problem:
@@ -1346,11 +1346,8 @@ class CompressPage(QWidget):
     def _replace_with_progress(self, jobs):
         """Замена в фоне, с полосой прогресса: тысячи файлов не вешают окно."""
         self.row_pics.release()
-        from PySide6.QtWidgets import QApplication, QProgressDialog
-        dlg = QProgressDialog(self.replacing_text(0, len(jobs)), None, 0, len(jobs), self)
-        dlg.setWindowTitle(U.APP_TITLE)
-        dlg.setMinimumDuration(400)
-        dlg.setWindowModality(Qt.WindowModal)
+        from PySide6.QtWidgets import QApplication
+        dlg = U.Working(self, self.replacing_text(0, len(jobs)), len(jobs))
         result = {}
         hwnd = int(self.window().winId())
 
@@ -1361,11 +1358,10 @@ class CompressPage(QWidget):
         th.start()
         while th.is_alive():
             n = result.get("n", 0)
-            dlg.setValue(n)
-            dlg.setLabelText(self.replacing_text(n, len(jobs)))
+            dlg.step(n, self.replacing_text(n, len(jobs)))
             QApplication.processEvents()
             th.join(0.05)
-        dlg.close()
+        dlg.finished_now()
         if "v" in result:
             return result["v"]
         return [], [(j.path, "не удалось") for j in jobs]       # поток упал — ничего не заменено

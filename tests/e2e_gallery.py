@@ -49,12 +49,13 @@ os.makedirs(logs.DIR)
 phonecore.Receiver.start.__defaults__ = (18775,)
 phone_page.lan_address = lambda: "127.0.0.1"
 opened, slot_errors, fails = [], [], []
-ui_util.open_file = opened.append
+shown = []
+ui_util.open_file, ui_util.reveal = opened.append, shown.append
 sys.excepthook = lambda *exc: (slot_errors.append(exc), sys.__excepthook__(*exc))
 ME, KEY = "00112233445566ff", "ab" * 32
 to = os.path.join(root, "С телефона")
 cfg = settings.load()
-cfg.update(theme=mode, phone_folder=to, phone_on=True, phones=[{"id": ME, "name": "Galaxy S24 Ultra", "secret": KEY, "added": 0}])
+cfg.update(theme=mode, phone_folder=to, phone_on=True, phones=[{"id": ME, "name": "S24 Ultra пользователя Константин", "secret": KEY, "added": 0}])
 
 
 def check(cond, what):
@@ -116,6 +117,7 @@ def jpeg(i, side):
     return out.getvalue()
 
 
+lends, slow_, no_file, job_ = [True], [0.0], set(), [""]
 quiet, answer, trashed = [False], ["done"], []
 
 
@@ -133,7 +135,7 @@ class FakePhone:
         self.f = self.sock.makefile("rb")
         while self.f.readline().strip():
             pass
-        self.say(about={"can": ["gallery", "trash"], "quiet": quiet[0]})
+        self.say(about={"can": ["gallery", "trash"] + ["lend"] * lends[0], "quiet": quiet[0]})
         threading.Thread(target=self.loop, daemon=True).start()
 
     def say(self, **m):
@@ -175,6 +177,18 @@ class FakePhone:
                     del lib[i]
                 self.send("POST", "/app/gallery", json.dumps({"access": 2, "add": [], "gone": m["ids"]}))
             self.say(trash=answer[0])
+        elif m["do"] == "lendstop":
+            job_[0] = ""
+        elif m["do"] == "lend":
+            job_[0] = m["job"]
+            for i in m["ids"]:
+                time.sleep(slow_[0])
+                if job_[0] != m["job"]:
+                    return
+                if i in no_file:
+                    self.say(lend=m["job"], id=i)
+                else:
+                    self.send("PUT", "/app/lend", lib[i][1], X_Job=m["job"], X_Id=i, X_Name="x", X_Mtime=1)
         elif m["do"] == "get":
             for i in m["ids"]:
                 r, data = lib[i]
@@ -262,8 +276,15 @@ check(wait(lambda: all(g.pics.get(i) is not None for i in g.visible_ids()[:20]))
 check(d.stack.currentWidget() is g and d.places.isVisible() and d.places.rows[d.places.currentIndex().row()][0] == "all", "галерея открыта сразу")
 n_cam = sum(v[0][7] == "Camera" for v in lib.values())
 check(places() == ["Все снимки 3000", f"Камера {n_cam}", f"WhatsApp Images {3000 - n_cam}", None, "Принятое 0"], f"слева — альбомы и сколько в них: {places()}")
-check(g.title.text() == "Все снимки" and d.step_text.text() == "На связи" and d.btn_phones.text() == "Galaxy S24 Ultra", f"телефон и связь: {d.btn_phones.text()}, {d.step_text.text()}")
+check(g.title.text() == "Все снимки" and d.step_text.text() == "На связи" and d.btn_phones.text() == "S24 Ultra" and "Константин" in d.btn_phones.toolTip(), f"телефон и связь: {d.btn_phones.text()}, {d.step_text.text()}")
 check(wait(lambda: all(d._cover(r[0], r[3]) is not None or g.broken(r[3].id) for r in d.places.rows[:3])), "у альбомов — обложки")
+full_ = d.rc.phones[0]["name"]
+d.rc.phones[0]["name"] = "Очень длинное имя телефона без сокращений"
+d._show_code()
+pump(0.1)
+check(d.btn_phones.text().endswith("…") and not problems(), f"длинное имя — с многоточием и не обрезано: {d.btn_phones.text()} {problems()}")
+d.rc.phones[0]["name"] = full_
+d._show_code()
 check(spaces() == [("день", phone_page.SHOT_GAP + phone_page.DAY_H), ("ряд", phone_page.SHOT_GAP)], f"ряды одного дня — вплотную: {spaces()}")
 check([s.id for s in g.model.items[:3]] == [3000, 2999, 2998], "свежие сверху")
 check(like(pixel(0, 12, 12), color(3000)), f"на экране — картинка именно этого снимка ({pixel(0, 12, 12).name()})")
@@ -274,7 +295,8 @@ check(g.broken(2999) and len(spots) > 1, "картинку не дали — в 
 heads = [(n, day) for n, (s, day) in enumerate(g.model.cells) if day]
 per_day = [sum(day_name(s.when) == day for s in g.model.items) for _n, day in heads[:5]]
 check([g.model.index(n).data(phone_page.gallery_view.DAY_ROLE)[1] for n, _d in heads[:5]] == per_day, f"у дня — сколько снимков: {per_day}")
-check([x[1] for x in heads[:2]] == ["Сегодня", "Вчера"] and all(n % g.model.cols == 0 for n, _d in heads), f"снимки по дням, каждый день — с новой строки: {heads[:3]}, в ряду {g.model.cols}")
+today_ = [day_name(NOW), day_name(NOW - 86_400_000)]
+check([x[1] for x in heads[:2]] == (today_ if heads[0][1] == today_[0] else [today_[1], heads[1][1]]) and all(n % g.model.cols == 0 for n, _d in heads), f"снимки по дням, каждый день — с новой строки: {heads[:3]}, в ряду {g.model.cols}")
 days = [download_day(s.when) for s in g.model.items]
 check(days == sorted(days, reverse=True) and len(heads) == len(set(days)), f"дней {len(heads)} — столько же заголовков")
 back = pixel(0, 2, -phone_page.DAY_H + 1)
@@ -310,6 +332,33 @@ for row in (0, 2):
 want = [s.id for s in g.selected()]
 check(len(want) == 2 and g.note.text().startswith("выбрано: 2 · "), f"щёлкнул два: {g.note.text()}")
 shot("gallery_2_chosen.png")
+check(g.btn_none.isVisible(), "выбрано — рядом «×», чтобы снять")
+g.btn_none.click()
+check(not g.selected() and not g.btn_none.isVisible(), "«×» — выделения нет")
+QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, rect(0).center())
+check(len(g.selected()) == 1, "щёлкнул — выбран")
+QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, rect(0).center())
+check(not g.selected(), "щёлкнул ещё раз — снят")
+QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, rect(0).center())
+QTest.keyClick(g.view, Qt.Key_Escape)
+check(not g.selected(), "Esc — снят")
+QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, rect(0).center())
+gap_ = next(n for n, (s, _d) in enumerate(g.model.cells) if s is None)
+g.view.scrollTo(g.model.index(gap_))
+QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, g.view.visualRect(g.model.index(gap_)).center())
+check(not g.selected(), "щелчок по пустому месту — снят")
+g.view.scrollToTop()
+for row in (0, 2):
+    QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.ControlModifier if row else Qt.NoModifier, rect(row).center())
+check([s.id for s in g.selected()] == want, "а с Ctrl — снова два")
+d.more_btns[0].isVisible()
+d.btn_more.click()
+pump(0.3)
+win_ = w.rect().translated(w.mapToGlobal(QPoint(0, 0)))
+pop_ = d.more.rect().translated(d.more.mapToGlobal(QPoint(0, 0)))
+check(d.more.isVisible() and win_.contains(pop_), f"«⋯» открывается внутри окна: {pop_.right()} из {win_.right()}")
+d.more.grab().save(os.path.join(shots, "gallery_13_more.png"))
+d.more.hide()
 g.btn_take.click()
 check(wait(lambda: all(i in g.here for i in want)), "забрал — файлы на компьютере, и галерея это знает")
 check(all(open(g.here[i], "rb").read() == lib[i][1] for i in want) and not g.asked, "байт в байт")
@@ -338,9 +387,12 @@ QTest.keyClick(g.big, Qt.Key_Right)
 check(g.big.shot() is g.model.items[8], "стрелка — следующий")
 g.big.btn.click()
 i8 = g.big.shot().id
-check(wait(lambda: i8 in g.here and g.big.btn.text() == "Открыть файл"), "«Забрать» прямо отсюда")
+check(wait(lambda: i8 in g.here and g.big.btn.text() == "Показать в папке"), "«Забрать» прямо отсюда")
 g.big.btn.click()
-check(opened == [g.here[i8]], "а потом «Открыть файл»")
+check(shown == [g.here[i8]], "а потом «Показать в папке»")
+g.big.btn_open.click()
+check(opened == [g.here[i8]] and g.big.btn_open.text() == "Открыть в Windows", "«Открыть в Windows» — сам файл")
+opened.clear()
 g.big.close()
 pump(0.2)
 check(g.big is None, "закрыл")
@@ -368,7 +420,7 @@ pump(0.3)
 # удалить с телефона: вопрос, ответ на телефоне, отказ
 from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QMessageBox  # noqa: E402
-face_ = []
+face_, modal_ = [], []
 
 
 def press_enter():
@@ -376,12 +428,18 @@ def press_enter():
     b = next(x for x in box.findChildren(QPushButton) if x.text() == "Убрать")
     img = b.grab().toImage()
     face_.append(img.pixelColor(8, img.height() // 2).name())
+    low_ = [x.text()[:20] for x in box.findChildren(QLabel) if x.wordWrap() and x.height() < x.heightForWidth(x.width())]
+    tight_ = [x.text() for x in box.findChildren(QPushButton) if x.width() < x.sizeHint().width()]
+    mid_ = box.mapToGlobal(box.rect().center()) - w.mapToGlobal(w.rect().center())
+    modal_.append((low_, tight_, mid_.manhattanLength() < 4 or w.width() > w.screen().size().width(), box.shade is not None and box.shade.isVisible()))
+    w.grab().save(os.path.join(shots, "gallery_12_shade.png"))
     box.grab().save(os.path.join(shots, "gallery_12_ask.png"))
     QTest.keyClick(box, Qt.Key_Return)
 
 
 QTimer.singleShot(400, press_enter)
-said_ = ui_util.ask_yes_no(w, "Убрать?", yes="Убрать", danger=True)
+said_ = ui_util.ask_yes_no(w, "Убрать 26 снимков в корзину телефона? " + "Вернуть можно 30 дней.\n\n⚠ На компьютере копии нет.\n\nЕсли включено облако, пропадёт и там. Телефон спросит ещё раз.", yes="Убрать", danger=True)
+check(modal_ == [([], [], True, True)], f"окно: текст целиком, посередине программы, под ним темно {modal_}")
 check(face_ == [w.colors["danger_bg"]] and said_ is False, f"опасное: кнопка красная, а Enter — это «Отмена» ({face_}, {said_})")
 asked, yes = [], [False]
 ui_util.ask_yes_no = lambda parent, text, **k: asked.append((text, k.get("yes"))) or yes[0]
@@ -399,7 +457,7 @@ away = next(s.id for s in g.model.items if s.id not in g.here)
 choose(home, away)
 g.btn_trash.click()
 text, button = asked[-1]
-check("Убрать 2 снимка в корзину телефона?" in text and "30 дней" in text and "Нет на компьютере: 1" in text and "облаком" in text
+check("Убрать 2 снимка в корзину телефона?" in text and "30 дней" in text and "Без копии на компьютере: 1" in text and "облако" in text
       and "Телефон спросит ещё раз" in text and button == "Убрать в корзину", f"вопрос говорит всё: {text!r}")
 check("trash" not in ph.said and not trashed, "отказался — телефону ничего не сказано")
 yes[0], answer[0] = True, "no"
@@ -417,7 +475,7 @@ check(os.path.exists(kept), "файл на компьютере не трону�
 os.remove(g.here[want[1]])
 choose(want[1])
 g.btn_trash.click()
-check("нет на компьютере" in asked[-1][0], "копию с диска стёрли секунду назад — вопрос это уже знает")
+check("На компьютере копии нет" in asked[-1][0], "копию с диска стёрли секунду назад — вопрос это уже знает")
 wait(lambda: want[1] not in g.model.rows)
 g.open_big(0)
 pump(0.3)
@@ -431,11 +489,10 @@ check(trashed == [home, want[1], first], "и просили ровно о них
 from PySide6.QtGui import QGuiApplication  # noqa: E402
 clip = QGuiApplication.clipboard()
 pic = next(s for s in g.model.items if not s.video and s.id not in g.here and not g.broken(s.id))
-film = next(s for s in g.model.items if s.video and s.id not in g.here)
 menu = g.row_menu(g.model.items.index(pic))
 names_ = [a.text() for a in menu.actions() if a.text()]
-check(names_ == ["Открыть", "Копировать", "Забрать на компьютер", "Удалить с телефона…"], f"меню: {names_}")
-check([a.text() for a in menu.dangers] == ["Удалить с телефона…"], "красное — только удаление")
+check(names_ == ["Открыть", "Открыть в Windows", "Копировать", "Забрать на компьютер", "Удалить с телефона"], f"меню: {names_}")
+check([a.text() for a in menu.dangers] == ["Удалить с телефона"], "красное — только удаление")
 menu.popup(QPoint(0, 0))
 pump(0.3)
 mimg, act_ = menu.grab().toImage(), menu.dangers[0]
@@ -456,37 +513,78 @@ check(abs(left_ink(r_) - left_ink(plain_)) <= 2, f"красный пункт —
 menu.grab().save(os.path.join(shots, "gallery_10_menu.png"))
 menu.hide()
 next(a for a in menu.actions() if a.text() == "Копировать").trigger()
-check(wait(lambda: "Скопировано: 1" in g.note.text() or "Скопировано: 1" in g.said), f"копирую одним щелчком: {g.said}")
+check(wait(lambda: "Скопировано: 1" in g.said), f"копирую одним щелчком: {g.said}")
 files_ = [u.toLocalFile() for u in clip.mimeData().urls()]
-check(clip.image().width() + clip.image().height() > 2000 and like(clip.image().pixelColor(20, 20), color(pic.id)), "в буфере — сама картинка, в хорошем размере")
-check(len(files_) == 1 and os.path.isfile(files_[0]) and os.path.basename(files_[0]) == os.path.splitext(pic.name)[0] + ".jpg", f"и файлом: {files_}")
-check(pic.id not in g.here and pic.id not in g.asked, "сам файл с телефона не ехал")
-two_ = [s for s in g.model.items if not s.video and s.id not in g.here and not g.broken(s.id)][1:3]
+check(len(files_) == 1 and os.path.basename(files_[0]) == pic.name and open(files_[0], "rb").read() == lib[pic.id][1], "в буфере — оригинал, байт в байт")
+check(abs(os.path.getmtime(files_[0]) - pic.mtime / 1000) < 2, "с датой снимка")
+check(pic.id not in g.here and not any(pic.name in x for x in os.listdir(to)), "в папку приёма ничего не попало")
+n_ = ph.said.count("lend")
+g.copy([pic])
+check(ph.said.count("lend") == n_ and "Скопировано: 1" in g.said, "второй раз с телефона не едет")
+clips_ = next(s for s in g.model.items if s.video and s.id not in g.here)
+g.copy([clips_, pic])
+check(wait(lambda: "Скопировано: 2" in g.said) and [os.path.basename(u.toLocalFile()) for u in clip.mimeData().urls()] == [clips_.name, pic.name], "видео копируется так же")
+# настоящая картинка — ещё и картинкой, огромная — уменьшенной
+from PIL import Image as Im_  # noqa: E402
+big_ = os.path.join(root, "big.jpg")
+Im_.new("RGB", (9000, 6000), (200, 30, 30)).save(big_)
+phone_page.gallery_view.to_clipboard([big_])
+check(max(clip.image().width(), clip.image().height()) == 4096, f"огромный снимок в буфер — не больше 4096 точек ({clip.image().width()})")
+# открыть: видео — сразу в проигрывателе, с ходом и отменой
+film = next(s for s in g.model.items if s.video and s.id not in g.here and not g._path(s))
+spot_ = g.model.index_of(film.id)
+g.view.scrollTo(spot_)
+pump(0.2)
+c_ = g.view.visualRect(spot_).center()
+opened.clear()
+slow_[0] = 0.8
+QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, c_)
+QTest.mouseDClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, c_)
+pump(0.3)
+check(g.big is None and g.bar.isVisible() and g.btn_cancel.isVisible() and "Открываю" in g.note.text(), f"двойной щелчок по видео — едет, ход виден: {g.note.text()}")
+check(not problems(), f"раскладка с ходом {problems()}")
+shot("gallery_14_pull.png")
+check(wait(lambda: len(opened) == 1) and open(opened[0], "rb").read() == lib[film.id][1] and not g.bar.isVisible(), "и открылось в программе Windows")
+other_ = next(s for s in g.model.items if not s.video and s.id not in g.here and not g._path(s))
+g.open_outside(other_)
+pump(0.2)
+g.btn_cancel.click()
+check(wait(lambda: ph.said[-1] == "lendstop") and g.fetching is None and not g.bar.isVisible(), "«Отменить» — телефон больше не шлёт")
+pump(1)
+check(len(opened) == 1 and not g._path(other_), "и отменённое не открылось")
+slow_[0] = 0
+no_file.add(other_.id)
+g.open_outside(other_)
+check(wait(lambda: "не отдал" in g.said) and len(opened) == 1, f"телефон файл не отдал — сказано: {g.said}")
+g.copy([other_, pic])
+check(wait(lambda: "1 из 2" in g.said) and len(clip.mimeData().urls()) == 1, f"отдал не всё — тоже: {g.said}")
+no_file.clear()
+ph.mute = True
+phone_page.gallery_view.STALL, was_ = 0.5, phone_page.gallery_view.STALL
+g.open_outside(other_)
+check(wait(lambda: "не ответил" in g.said, 5) and g.fetching is None, "телефон молчит — сказано, а не вечное ожидание")
+phone_page.gallery_view.STALL, ph.mute = was_, False
+job_bad = ph.send("PUT", "/app/lend", b"zzz", X_Job="00" * 8, X_Id=pic.id, X_Name="x")
+check(job_bad == 409, f"чужой файл без просьбы не принимаем ({job_bad})")
+g.can_lend = False
+check("Обнови Duplio" in g.why_no_file([other_]) and not g.why_no_file([pic]), "прежнее приложение так не умеет — сказано, а что уже здесь — можно")
+g.can_lend = True
+two_ = [s for s in g.model.items if not s.video and s.id not in g.here][1:3]
 choose(*(s.id for s in two_))
 w.activateWindow()
 g.view.setFocus()
 pump(0.2)
 QTest.keySequence(g.view, "Ctrl+C")
-check(wait(lambda: "Скопировано: 2" in g.said) and len(clip.mimeData().urls()) == 2 and not os.path.exists(files_[0]), "Ctrl+C — оба выбранных; прежние копии стёрты")
-act_ = next(a for a in g.row_menu(g.model.items.index(film)).actions() if a.text().startswith("Копировать"))
-check(True if film in g.selected() else not act_.isEnabled() and "забери" in act_.text(), f"видео с телефона — объясняем: {act_.text()}")
-have = next(iter(g.here.values()))
-one_ = next(s for s in g.model.items if s.id in g.here)
-g.copy([one_])
-check([os.path.normpath(u.toLocalFile()) for u in clip.mimeData().urls()] == [os.path.normpath(g.here[one_.id])], "что уже здесь — копируется сам файл")
-ph.mute = True
-g.copy([pic])
-g.slow.setInterval(300)
-g.slow.start()
-check(wait(lambda: "не ответил" in g.said, 5) and g.copying is None, "телефон молчит — сказано, а не вечное «Копирую»")
-g.slow.setInterval(20_000)
-ph.mute = False
-g.open_big(g.model.items.index(pic))
+check(wait(lambda: "Скопировано: 2" in g.said), "Ctrl+C — оба выбранных")
+g.open_big(g.model.items.index(film))
 pump(0.3)
+check(g.big.btn_open.text() == "Смотреть видео", "крупно у видео — «Смотреть видео»")
+g.big.grab().save(os.path.join(shots, "gallery_11_big.png"))
+QTest.mouseClick(g.big.view, Qt.LeftButton, Qt.NoModifier, g.big.view.rect().center())
+check(len(opened) == 2, "щелчок по кадру — тоже")
 g.big.btn_copy.click()
 check(wait(lambda: "Скопировано: 1" in g.big.note.text()), "«Копировать» есть и в крупном просмотре")
-check([a.text() for a in g.row_menu(g.model.items.index(pic), big=g.big).actions() if a.text()][0] == "Копировать", "и меню правой кнопки там же")
-g.big.grab().save(os.path.join(shots, "gallery_11_big.png"))
+check([a.text() for a in g.row_menu(g.model.items.index(pic), big=g.big).actions() if a.text()][:2] == ["Открыть в Windows", "Копировать"], "и меню правой кнопки там же")
 g.big.close()
 g.view.selectionModel().clearSelection()
 pump(0.2)

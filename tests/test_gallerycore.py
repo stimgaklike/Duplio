@@ -1,5 +1,6 @@
 """Галерея телефона без окна: список и перемены, пачки картинок, что уже на компьютере, команды и ответы по сети."""
 
+import dataclasses
 import json
 import os
 import struct
@@ -135,6 +136,73 @@ class Wire(test_livecore.LiveLink):
 
 for name in [n for n in dir(test_livecore.LiveLink) if n.startswith("test_")]:
     setattr(Wire, name, None)                            # проверки самой связи — в test_livecore
+
+class Loans(unittest.TestCase):
+    """Оригиналы «посмотреть»: приходит только то, что просили, и только пока просят."""
+
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        was = g.WORK
+        self.addCleanup(lambda: setattr(g, "WORK", was))
+        g.WORK = os.path.join(self.dir.name, "clip")
+        self.s = [g.Shot(i, False, 0, 4, 1_700_000_000_000, "a.jpg", 0) for i in (1, 2)]
+        self.loans = g.Loans()
+
+    def bring(self, job, i, body=b"1234", whole=True):
+        part = self.loans.accept(job, i)
+        if part is None:
+            return False
+        with open(part, "wb") as f:
+            f.write(body)
+        self.loans.step(job, len(body))
+        self.loans.end(job, i, part, whole)
+        return True
+
+    def test_two_files_of_one_name(self):
+        job = self.loans.begin(self.s)
+        self.assertTrue(self.bring(job, 1) and self.bring(job, 2, b"5678"))
+        self.assertEqual(self.loans.state(), (8, 8, True))
+        self.assertEqual([os.path.basename(self.loans.ready(s)) for s in self.s], ["a.jpg", "a (2).jpg"])
+        self.assertEqual(int(os.path.getmtime(self.loans.ready(self.s[0]))), 1_700_000_000)
+
+    def test_stranger_and_late_are_refused(self):
+        self.assertFalse(self.bring("", 1), "ничего не просили")
+        job = self.loans.begin(self.s[:1])
+        self.assertFalse(self.bring(job, 2), "этого не просили")
+        self.assertFalse(self.bring("ff" * 8, 1), "номер просьбы чужой")
+        new = self.loans.begin(self.s[1:])
+        self.assertFalse(self.bring(job, 1), "прежняя просьба отменена новой")
+        self.assertTrue(self.bring(new, 2))
+        self.assertFalse(self.bring(new, 2), "второй раз тот же")
+
+    def test_cancel_midway_leaves_nothing(self):
+        job = self.loans.begin(self.s[:1])
+        part = self.loans.accept(job, 1)
+        open(part, "wb").close()
+        self.loans.cancel()
+        self.assertFalse(self.loans.step(job, 4))
+        self.loans.end(job, 1, part, True)
+        self.assertEqual((os.path.exists(part), self.loans.ready(self.s[0])), (False, ""))
+
+    def test_broken_file_is_not_ready(self):
+        job = self.loans.begin(self.s[:1])
+        self.bring(job, 1, whole=False)
+        self.assertEqual((self.loans.state()[2], self.loans.ready(self.s[0])), (True, ""))
+
+    def test_edited_on_phone_comes_again(self):
+        self.bring(self.loans.begin(self.s[:1]), 1)
+        self.assertTrue(self.loans.ready(self.s[0]))
+        self.assertEqual(self.loans.ready(dataclasses.replace(self.s[0], size=5)), "")
+
+    def test_old_ones_make_room(self):
+        self.loans.KEEP = 6
+        self.bring(self.loans.begin(self.s[:1]), 1)
+        first = self.loans.ready(self.s[0])
+        self.bring(self.loans.begin(self.s[1:]), 2)
+        self.assertEqual((os.path.exists(first), bool(self.loans.ready(self.s[1]))), (False, True))
+
 
 if __name__ == "__main__":
     unittest.main()

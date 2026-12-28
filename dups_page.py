@@ -124,7 +124,7 @@ class FileCard(QFrame):
         menu.addAction(tr("Быстрый просмотр  (пробел)"), lambda: self.preview.emit(self.mf))
         menu.addSeparator()
         menu.addAction(tr("Оставить этот, остальные отметить"), lambda: self.only.emit(self.mf))
-        menu.exec(self.more.mapToGlobal(self.more.rect().bottomLeft()))
+        U.drop(menu, self.more)
 
     def set_width(self, width):
         self.setFixedWidth(width)
@@ -500,10 +500,10 @@ class DupsPage(QWidget):
         top.addWidget(self.folder, 1)
         self.btn_recent = start_page.recent_button(self)
         top.addWidget(self.btn_recent)
-        choose = GlyphButton(self.colors, "folder", tr("Папка…"))
+        choose = GlyphButton(self.colors, "folder", tr("Папка"))
         choose.clicked.connect(self.choose)
         top.addWidget(choose)
-        self.btn_files = GlyphButton(self.colors, "copies", tr("Найти копии файла…"))
+        self.btn_files = GlyphButton(self.colors, "copies", tr("Найти копии файла"))
         self.btn_files.setToolTip(tr("Выбери один файл — найду в папке только его копии"))
         self.btn_files.clicked.connect(self.choose_files)
         top.addWidget(self.btn_files)
@@ -790,7 +790,7 @@ class DupsPage(QWidget):
             return
         root = self.folder.text().strip().strip('"')
         if not root or not os.path.isdir(root):
-            U.warn(self, tr("Такой папки нет. Нажми «Папка…» и укажи папку."))
+            U.warn(self, tr("Такой папки нет. Нажми «Папка» и укажи папку."))
             return
         kinds = self.kinds()
         if not kinds:
@@ -1285,11 +1285,8 @@ class DupsPage(QWidget):
 
     def _delete_with_progress(self, paths):
         """Удаление в фоне пачками, с полосой прогресса: тысячи файлов не вешают окно."""
-        from PySide6.QtWidgets import QApplication, QProgressDialog
-        dlg = QProgressDialog(tr("Отправляю в Корзину…"), None, 0, len(paths), self)
-        dlg.setWindowTitle(U.APP_TITLE)
-        dlg.setMinimumDuration(400)
-        dlg.setWindowModality(Qt.WindowModal)
+        from PySide6.QtWidgets import QApplication
+        dlg = U.Working(self, tr("Отправляю в Корзину…"), len(paths))
         result = {}
         hwnd = int(self.window().winId())
 
@@ -1300,11 +1297,10 @@ class DupsPage(QWidget):
         th.start()
         while th.is_alive():
             n = result.get("n", 0)
-            dlg.setValue(n)
-            dlg.setLabelText(tr("Отправляю в Корзину: {done} из {total}", done=num(n), total=num(len(paths))))
+            dlg.step(n, tr("Отправляю в Корзину: {done} из {total}", done=num(n), total=num(len(paths))))
             QApplication.processEvents()
             th.join(0.05)
-        dlg.close()
+        dlg.finished_now()
         return result.get("v", ([], list(paths)))
 
     def show_errors(self):

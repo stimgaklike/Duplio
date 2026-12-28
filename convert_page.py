@@ -322,7 +322,7 @@ class ConvertPage(CompressPage):
             return
         root = self._root()
         if not root or (isinstance(root, str) and not os.path.isdir(root)):
-            U.warn(self, tr("Такой папки нет. Нажми «Папка…» и укажи папку."))
+            U.warn(self, tr("Такой папки нет. Нажми «Папка» и укажи папку."))
             return
         self.surveying, self.outcome = True, ""
         self.show_work()

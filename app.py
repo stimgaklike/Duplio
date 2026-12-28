@@ -9,9 +9,9 @@ import threading
 import time
 
 from PySide6.QtCore import QByteArray, QObject, QProcess, QTimer, Qt, Signal
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QProgressBar,
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QProgressBar,
                                QPushButton, QSizePolicy, QStackedWidget, QSystemTrayIcon, QTextBrowser,
                                QVBoxLayout, QWidget)
 
@@ -28,6 +28,7 @@ import startup
 import theme
 import ui_util as U
 import updater
+from brand import Brand
 from glyphs import Rail, load_image_plugins
 from i18n import tr
 from logs import log
@@ -53,39 +54,35 @@ class UpdateBridge(QObject):
     downloaded = Signal(str)
 
 
-class UpdateDialog(QDialog):
+class UpdateDialog(U.Modal):
     """Что нового → скачать (с прогрессом и проверкой) → установить и перезапустить."""
 
+    WIDTH = 520
+
     def __init__(self, win, upd):
-        super().__init__(win)
+        super().__init__(win, "refresh", tr("Доступна версия {v}", v=upd.version))
         self.win, self.upd = win, upd
         self.path = None
         self.cancel = threading.Event()
-        self.setWindowTitle(tr("Доступна версия {v}", v=upd.version))
-        self.resize(560, 440)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 18, 22, 18)
-        lay.setSpacing(12)
-        lay.addWidget(U.label(tr("Доступна версия {v}", v=upd.version), "h2"))
-        lay.addWidget(U.label(tr("Что нового"), "strong"))
-        notes = QTextBrowser()
+        notes = QTextBrowser(objectName="notes")
         notes.setOpenExternalLinks(True)
         notes.setMarkdown(upd.notes or "—")
-        lay.addWidget(notes, 1)
+        notes.setFixedSize(self.WIDTH, 260)
+        self.col.addWidget(notes)
         self.bar = QProgressBar(textVisible=False, maximum=1000)
         self.bar.hide()
-        lay.addWidget(self.bar)
+        self.col.addWidget(self.bar)
         self.status = U.label("", "muted", wrap=True)
-        lay.addWidget(self.status)
-        row = QHBoxLayout()
-        row.addStretch()
+        self.status.setFixedWidth(self.WIDTH)
+        self.status.setMinimumHeight(42)                 # под две строки: окно не прыгает, когда текст меняется
+        self.col.addWidget(self.status)
         self.later = QPushButton(tr("Позже"))
         self.later.clicked.connect(self.reject)
-        row.addWidget(self.later)
+        self.buttons.addWidget(self.later)
         self.go = QPushButton(tr("Обновить"), objectName="accent")
+        self.go.setDefault(True)
         self.go.clicked.connect(self._go)
-        row.addWidget(self.go)
-        lay.addLayout(row)
+        self.buttons.addWidget(self.go)
         self.bridge = UpdateBridge()
         self.bridge.progress.connect(self._progress)
         self.bridge.downloaded.connect(self._downloaded)
@@ -308,15 +305,12 @@ class MainWindow(QMainWindow):
 
     def _brand(self):
         """Знак и название над вкладками."""
-        box = QWidget()
+        box = Brand(resource(os.path.join("icons", "mark-64.png")))
         box.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         row = QVBoxLayout(box)
-        row.setContentsMargins(0, 20, 0, 14)
-        row.setSpacing(4)
-        mark = QLabel()
-        mark.setPixmap(QPixmap(resource(os.path.join("icons", "mark-64.png"))).scaled(
-            32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        row.addWidget(mark, 0, Qt.AlignHCenter)
+        row.setContentsMargins(0, 14, 0, 14)
+        row.setSpacing(0)
+        row.addWidget(box.mark, 0, Qt.AlignHCenter)
         row.addWidget(U.label("Duplio", "brand"), 0, Qt.AlignHCenter)
         return box
 

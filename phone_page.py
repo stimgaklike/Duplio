@@ -5,12 +5,13 @@
 """
 
 import os
+import re
 import threading
 import time
 
 from PySide6.QtCore import (QFileInfo, QMimeData, QObject, QPoint, QRect, QRectF, QSize, QStandardPaths, Qt, QTimer, QUrl,
                             Signal)
-from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
 from PySide6.QtNetwork import QAbstractSocket, QNetworkInterface
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFileIconProvider, QFrame, QHBoxLayout, QListWidget,
                                QListView, QListWidgetItem, QMenu, QPushButton, QSizePolicy, QStackedWidget, QStyle,
@@ -37,7 +38,7 @@ NET_MS = 5000                # не сменился ли адрес компь�
 CELL_W, PIC_H, CELL_H = 176, 132, 172     # клетка: не уже, картинка, всего с подписью
 GAP = 14
 DAY_H, SHOT_H, SHOT_GAP = 34, 138, 8      # в галерее: место для дня над первым рядом, картинка, промежуток
-SIDE_W = 240                 # левый столбец: телефон, альбомы, отправка
+SIDE_W = 256                 # левый столбец: телефон, альбомы, отправка
 RING = 52                    # кольцо в нём
 HOW_W = 300                  # текст рядом с QR-кодом
 SEND = {"compress": "Сжать", "convert": "Конвертировать", "meta": "Убрать метаданные"}
@@ -69,6 +70,12 @@ def lan_address():
             routed = any(i == card.index() and _same_net(g, ip.toString(), e.prefixLength()) for i, g in gates)
             best = min(best, (0 if routed else 1, ip.toString()))
     return best[1]
+
+
+def short_name(name):
+    """«S24 Ultra пользователя Константин» → «S24 Ultra»: чей телефон, и так ясно, а места мало. Целиком — в подсказке."""
+    m = re.fullmatch(r"(.+?)\s+(?:пользователя|владельца)\s+.+", name) or re.fullmatch(r".+?['’]s\s+(.+)", name)
+    return m[1] if m else name
 
 
 def _same_net(a, b, bits):
@@ -414,8 +421,7 @@ class PhonePage(QWidget):
         words = QVBoxLayout()
         words.setSpacing(0)
         self.btn_phones = GlyphButton(self.colors, "chevron", " ", right=True, name="phone")
-        self.btn_phones.clicked.connect(lambda: self.phones_menu().exec(
-            self.btn_phones.mapToGlobal(QPoint(0, self.btn_phones.height() + 6))))
+        self.btn_phones.clicked.connect(lambda: U.drop(self.phones_menu(), self.btn_phones))
         words.addStretch()
         words.addWidget(self.btn_phones, 0, Qt.AlignLeft)
         self.step_text = SideText("", "muted", SIDE_W - RING - 8)
@@ -436,7 +442,7 @@ class PhonePage(QWidget):
         self.btn_link = QPushButton(objectName="link")
         self.btn_link.clicked.connect(self.link)
         side.addWidget(self.btn_link, 0, Qt.AlignHCenter)
-        self.btn_send = GlyphButton(self.colors, "up", tr("Отправить на телефон…"))
+        self.btn_send = GlyphButton(self.colors, "up", tr("Отправить на телефон"))
         self.btn_send.clicked.connect(self.send_to_phone)
         side.addWidget(self.btn_send)
         self.btn_on_side = QPushButton(tr("Включить приём"), objectName="accent")
@@ -455,6 +461,7 @@ class PhonePage(QWidget):
         self.gallery = gallery_view.Gallery(self.colors, self._tell, self.recent, ShotsView(), ShotCell, self._more_button())
         self.rc.live.on_trash = lambda _phone, what: self.gallery.bridge.trash.emit(what)
         self.gallery.quiet = lambda: bool((self.rc.live.about(self.gallery.phone) or {}).get("quiet"))
+        self.rc.loans, self.rc.live.on_lend = self.gallery.loans, self.gallery.loans.refused
         self.rc.on_gallery, self.rc.on_thumbs = self.gallery.on_gallery, self.gallery.on_thumbs
         self.gallery.changed.connect(self._show_places)
         self.stack.addWidget(self.gallery)
@@ -513,29 +520,28 @@ class PhonePage(QWidget):
         wl = QHBoxLayout(where)
         wl.setContentsMargins(10, 6, 10, 6)
         wl.setSpacing(12)
-        wl.addWidget(U.label(tr("Куда класть")))
+        wl.addWidget(U.label(tr("Папка")))
         wl.addStretch()
         wl.addWidget(self.folder_btn)
-        self.sort = U.PopupRow(tr("Раскладывать по папкам: «Фото», «Видео», «Документы»…"))
+        self.sort = U.PopupRow(tr("Раскладывать по видам"))
         self.sort.setChecked(self.rc.sort)
         self.sort.toggled.connect(self._sort)
-        self.browser = U.PopupRow(tr("Принимать и без приложения, со страницы — без шифрования"))
+        self.sort.setToolTip(tr("В папки «Фото», «Видео», «Документы» и другие"))
+        self.browser = U.PopupRow(tr("Без приложения, со страницы"))
         self.browser.setChecked(self.rc.browser)
         self.browser.toggled.connect(self._browser)
+        self.browser.setToolTip(tr("Файлы отправляют прямо из браузера телефона. Такая передача не шифруется."))
         line = QFrame(objectName="line")
         line.setFixedHeight(1)
-        note = WrapLabel(tr("Приём работает и когда Duplio свёрнут в трей. В чужом Wi\u2011Fi лучше выключить."), "muted")
-        note.setFixedWidth(440)
-        note.setContentsMargins(10, 6, 10, 6)
         self.btn_off = QPushButton(tr("Выключить приём"))
         self.btn_off.clicked.connect(lambda: (self.more.hide(), self.toggle()))
-        for w in (where, self.sort, self.browser, line, note, self.btn_off):
+        self.btn_off.setToolTip(tr("Приём работает и из трея. В чужом Wi\u2011Fi его лучше выключить."))
+        for w in (where, self.sort, self.browser, line, self.btn_off):
             self.more.lay.addWidget(w)
 
     def _pick_folder(self):
-        at = self.folder_btn.mapToGlobal(QPoint(0, self.folder_btn.height() + 6))
         self.more.hide()
-        self.folder_menu().exec(at)
+        U.drop(self.folder_menu(), self.btn_more)
 
     def _build_code(self):
         row = QHBoxLayout()
@@ -575,10 +581,12 @@ class PhonePage(QWidget):
         head.addWidget(self.count)
         self.chosen = U.label("", "muted")
         head.addWidget(self.chosen)
+        self.btn_none = U.clear_button(self.colors, lambda: self.grid.clearSelection())
+        head.addWidget(self.btn_none)
         head.addStretch()
         self.btn_do = GlyphButton(self.colors, "chevron", " ", right=True)
         self.btn_do.setToolTip(tr("Сжать, конвертировать, убрать метаданные"))
-        self.btn_do.clicked.connect(lambda: self.do_menu().exec(self.btn_do.mapToGlobal(QPoint(0, self.btn_do.height() + 6))))
+        self.btn_do.clicked.connect(lambda: U.drop(self.do_menu(), self.btn_do))
         head.addWidget(self.btn_do)
         self.btn_clear = QPushButton(tr("Очистить"))
         self.btn_clear.setToolTip(tr("Убрать всё из списка. Файлы останутся в папке."))
@@ -598,6 +606,7 @@ class PhonePage(QWidget):
         self.grid.customContextMenuRequested.connect(self._menu)
         QShortcut(QKeySequence.Copy, self.grid, self.copy, context=Qt.WidgetShortcut)
         self.grid.itemSelectionChanged.connect(self._update_buttons)
+        U.Deselect(self.grid)
         self.grid.itemDoubleClicked.connect(lambda it: os.path.exists(it.data(PATH_ROLE)) and U.open_file(it.data(PATH_ROLE)))
         bl.addWidget(self.grid, 1)
         self.stack.addWidget(box)
@@ -620,7 +629,7 @@ class PhonePage(QWidget):
             act.setCheckable(True)
             act.setChecked(p == self.rc.folder)
         menu.addSeparator()
-        menu.addAction(tr("Выбрать другую…"), self.choose)
+        menu.addAction(tr("Выбрать другую"), self.choose)
         return menu
 
     def _show_folder(self):
@@ -791,7 +800,7 @@ class PhonePage(QWidget):
         menu.addAction(tr("Подключить ещё телефон"), lambda: self.linking or self.link())
         menu.addSeparator()
         for p in self.rc.phones:
-            menu.danger(tr("Отключить: {name}", name=p["name"]).replace("&", "&&"), lambda q=p: self.drop_phone(q))
+            menu.danger(tr("Отключить: {name}", name=short_name(p["name"])).replace("&", "&&"), lambda q=p: self.drop_phone(q))
         if len(self.rc.phones) > 1:
             menu.addSeparator()
             menu.danger(tr("Отключить все телефоны"), self.forget)
@@ -829,6 +838,8 @@ class PhonePage(QWidget):
         """Выход из программы: порт отпустить, недопринятое убрать."""
         self.net.stop()
         self.ticker.stop()
+        self.gallery.cancel()
+        self.rc.live.on_change = lambda _phone: None     # связь рвётся уже после окна — говорить некому
         self.rc.stop()
 
     # ---------- что на экране
@@ -891,6 +902,7 @@ class PhonePage(QWidget):
         if now and phone == now:
             self.gallery.set_online(False)               # связь новая: список спросить заново
         self.gallery.can_trash = "trash" in ((self.rc.live.about(now) or {}).get("can") or ()) if now else False
+        self.gallery.can_lend = "lend" in ((self.rc.live.about(now) or {}).get("can") or ()) if now else False
         self.gallery.set_online(bool(now), now)
         if first and now and not self.grid.count():
             self.view = "gallery"
@@ -925,7 +937,10 @@ class PhonePage(QWidget):
         self.address.setText(self.rc.url)
         n = len(self.rc.phones)
         name = self.rc.phones[0]["name"] if n == 1 else tr("Телефонов: {n}", n=num(n))
-        self.btn_phones.setText(self.btn_phones.fontMetrics().elidedText(name, Qt.ElideRight, SIDE_W - RING - 8 - 12 - 24 - 2))
+        font = QFont(self.btn_phones.font())             # до показа стиль ещё не надет — меряем тем, что в нём записано
+        font.setPixelSize(17)
+        font.setBold(True)
+        self.btn_phones.setText(QFontMetrics(font).elidedText(short_name(name), Qt.ElideRight, SIDE_W - RING - 8 - 12 - 24 - 12))
         self.btn_phones.setToolTip(name + "\n" + tr("Подключить ещё или отключить"))
         self.btn_phones.updateGeometry()
         self.btn_phones.setVisible(self.rc.on and n > 0)
@@ -1019,6 +1034,7 @@ class PhonePage(QWidget):
         n, some = self.grid.count(), len(self.grid.selectedItems())
         self.count.setText(tr("Принято: {n} {files}", n=num(n), files=plural(n, "файл|файла|файлов", "file|files")))
         self.chosen.setText(tr("выбрано: {n}", n=num(some)) if some else "")
+        self.btn_none.setVisible(bool(some))
         self.btn_do.setText(tr("Что сделать с выбранными") if some else tr("Что сделать со всеми"))
         self.btn_do.updateGeometry()
 

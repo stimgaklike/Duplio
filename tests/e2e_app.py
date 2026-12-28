@@ -22,7 +22,7 @@ atexit.register(shutil.rmtree, tmp_cfg, True)          # убрать и при 
 settings.DIR, settings.PATH = tmp_cfg, os.path.join(tmp_cfg, "settings.json")
 
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 import app  # noqa: E402
 import e2e_isolate  # noqa: E402,F401  — рабочие папки всех вкладок временные
@@ -139,6 +139,21 @@ bar = w.tabs.tabBar()
 mid_brand = brand.mapTo(w, brand.rect().center()).x()
 mid_tab = bar.mapTo(w, bar.tabRect(0).center()).x()
 check(abs(mid_brand - mid_tab) <= 2, f"знак по одной оси с вкладками ({mid_brand} и {mid_tab})")
+mark_ = brand.mark
+still_ = mark_.grab().toImage()
+QTest.mouseClick(brand, Qt.LeftButton, Qt.NoModifier, brand.rect().center()) if "QTest" in globals() else mark_.play()
+frames_ = []
+for _i in range(12):
+    pump(0.12)
+    f_ = mark_.grab().toImage()
+    frames_.append(sum(f_.pixelColor(x, y).saturation() > 150 and f_.pixelColor(x, y).value() > 150 for x in range(0, f_.width(), 2) for y in range(0, f_.height(), 2)))
+check(frames_[0] < frames_[-1] / 2 and frames_[-1] == max(frames_[-3:]) and mark_.grab().toImage() == still_, f"щёлкнул по знаку — рисуется и становится прежним: {frames_}")
+from ui_util import Modal, split_text  # noqa: E402
+long_ = "Не получается создать папку C:\\Users\\Имя\\AppData\\Roaming\\Очень длинная папка без переносов_" + "x" * 90 + ": нет доступа"
+box_ = Modal(w, "warn", *split_text(long_ + "\n\n" + long_))
+out_ = [(lb.width(), max(lb.fontMetrics().horizontalAdvance(x) for x in lb.text().replace("\u200b", " ").split())) for lb in box_.findChildren(QLabel)]
+check(len(out_) == 2 and all(b <= a for a, b in out_), f"длинный путь переносится, а не уходит за край окна {out_}")
+box_.deleteLater()
 from PySide6.QtGui import QFont, QFontMetrics  # noqa: E402
 bold = QFont(bar.font())
 bold.setPixelSize(13)
@@ -289,7 +304,7 @@ real_pick, one = ui_util.pick_files, None
 for d0, _s, fs in os.walk(root):
     one = one or next((os.path.join(d0, f) for f in fs if f == "IMG_0002.jpg"), None)
 ui_util.pick_files = lambda *a, **k: [one]
-next(b for b in p.findChildren(QPushButton) if b.text() == "Найти копии файла…").click()
+next(b for b in p.findChildren(QPushButton) if b.text() == "Найти копии файла").click()
 pump(0.3)
 check(p.only_row.isVisible() and p.only_note.text() == "Ищу копии: IMG_0002.jpg" and not p.busy
       and p.folder.text() == os.path.normpath(root), f"выбран файл: {p.only_note.text()!r}, папка поиска прежняя")
@@ -375,7 +390,7 @@ for wd in w.findChildren(QLabel):
                          f"чернил ×{gain:.2f}")
 check(not bad_fonts, f"выделенный текст — настоящим жирным, без подмены шрифта: {bad_fonts[:4]}")
 
-tr_choose = "Папка…"
+tr_choose = "Папка"
 
 # Курсор и отклик: «пальчик» на всём нажимаемом; наведение и нажатие заметно меняют цвет.
 from PySide6.QtCore import QPoint  # noqa: E402
@@ -579,14 +594,13 @@ check(any(a[0] == "yesno" and "Корзину" in a[1] for a in answers), "бы�
 
 
 def progress_texts(run):
-    """Тексты окна хода (QProgressDialog), пока идёт run(): опрос раз в 50 мс из цикла окна."""
+    """Тексты окна хода (ui_util.Working), пока идёт run(): опрос раз в 50 мс из цикла окна."""
     from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QProgressDialog
     seen = []
 
     def sample():
         for d in QApplication.topLevelWidgets():
-            if isinstance(d, QProgressDialog) and d.isVisible():
+            if isinstance(d, ui_util.Working) and d.isVisible():
                 seen.append(d.labelText())
     timer = QTimer()
     timer.timeout.connect(sample)

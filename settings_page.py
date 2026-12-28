@@ -3,13 +3,14 @@
 Карточки стоят в два столбца, в узком окне — в один (resizeEvent).
 """
 
+import os
+
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractButton, QBoxLayout, QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QPushButton,
                                QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 import compcore
-import convcore
 import i18n
 import logs
 import settings
@@ -29,6 +30,15 @@ LOAD_OPTIONS = [
 THEME_OPTIONS = [("system", "Как в Windows"), ("light", "Светлая"), ("dark", "Тёмная")]
 TWO = 860                        # уже — карточки в один столбец
 WIDE = 1240                      # шире карточки не тянем
+
+
+def short(path):
+    """Путь через %APPDATA% и %LOCALAPPDATA%: короче, открывается в Проводнике так же, и имени человека в нём нет."""
+    for name in ("LOCALAPPDATA", "APPDATA"):
+        root = os.environ.get(name, "")
+        if root and os.path.normcase(path).startswith(os.path.normcase(root) + os.sep):
+            return f"%{name}%" + path[len(root):]
+    return path
 
 
 class Badge(QWidget):
@@ -295,15 +305,14 @@ class SettingsPage(QScrollArea):
         open_logs.clicked.connect(self.open_logs_requested.emit)
         self._row(lay, tr("Журнал"), tr("Что программа делала и какие были ошибки. Никуда не отправляется, до 3\u00a0МБ"), open_logs)
         self.btn_stored = QPushButton(tr("Что программа хранит на компьютере"), objectName="link")
-        self.btn_stored.clicked.connect(lambda: U.info(self, self.stored_text()))
+        self.btn_stored.clicked.connect(lambda: U.info(self, self.stored_text(), title=tr("Что хранится на компьютере")))
         lay.addWidget(self.btn_stored, 0, Qt.AlignLeft)
 
     @staticmethod
     def stored_text():
-        return tr("Настройки: {cfg}\nЖурнал: {logs}\n\nПревью живут только в памяти, пока открыто окно.\n\nПока готовятся "
-                  "сжатые копии и новые файлы, они лежат в {work} и {convert}. Эти папки очищаются при каждой новой подготовке "
-                  "и при выходе.\n\nУдалённые копии и заменённые оригиналы лежат в Корзине, пока ты её не очистишь.",
-                  cfg=settings.PATH, logs=logs.DIR, work=compcore.WORK, convert=convcore.WORK)
+        return tr("Настройки: {cfg}\n\nЖурнал: {logs}\n\nВременные копии: {work}. При выходе они стираются."
+                  "\n\nУдалённое и заменённое — в Корзине, пока ты её не очистишь.",
+                  cfg=short(settings.PATH), logs=short(logs.DIR), work=short(os.path.dirname(compcore.WORK)))
 
     def resizeEvent(self, e):
         super().resizeEvent(e)

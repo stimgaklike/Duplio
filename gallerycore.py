@@ -6,6 +6,7 @@
 """
 
 import os
+import secrets
 import shutil
 import struct
 import tempfile
@@ -21,8 +22,8 @@ ITEMS_MAX = 200_000
 BATCH = 12                       # картинок в одной просьбе: первые видны сразу
 FLYING = 5                       # просьб одновременно
 WAIT = 15.0                      # столько секунд ждём картинку, потом просим снова
-BIG = 1600                       # сторона картинки для крупного просмотра и «Копировать»
-WORK = os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), "Duplio", "clip")     # скопированное, пока его вставляют
+BIG = 1600                       # сторона картинки для крупного просмотра
+WORK = os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), "Duplio", "clip")     # оригиналы, которые открыли или скопировали
 SMALL = 320
 
 
@@ -106,21 +107,103 @@ def clean_work():
     shutil.rmtree(WORK, ignore_errors=True)
 
 
-def for_clipboard(got):
-    """[(имя снимка, JPEG)] → пути файлов для вставки. Прежнее скопированное стирается: в буфере его уже нет."""
-    clean_work()
-    os.makedirs(WORK, exist_ok=True)
-    out = []
-    for name, jpeg in got:
-        stem, n = os.path.splitext(name)[0] or "photo", 1
-        path = os.path.join(WORK, stem + ".jpg")
-        while os.path.exists(path):
-            n += 1
-            path = os.path.join(WORK, f"{stem} ({n}).jpg")
-        with open(path, "wb") as f:
-            f.write(jpeg)
-        out.append(path)
-    return out
+class Loans:
+    """Оригиналы с телефона «посмотреть»: открыть или вставить, не забирая насовсем. Лежат в WORK до выхода, просьба — одна за раз.
+
+    accept, step и end зовёт поток сервера, остальное — окно.
+    """
+
+    KEEP = 4 << 30                       # больше на диске не держим: старые просмотренные стираем
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.job = ""                    # номер нынешней просьбы: чужое и запоздалое не принимаем
+        self.want, self.paths, self.bad, self.bytes = {}, {}, set(), 0
+        self.have = {}                   # номер снимка → (снимок, путь)
+
+    def ready(self, s):
+        """Уже приезжал и с тех пор на телефоне не менялся → путь или ""."""
+        old, path = self.have.get(s.id, (None, ""))
+        return path if old is not None and (old.size, old.mtime) == (s.size, s.mtime) and os.path.isfile(path) else ""
+
+    def begin(self, shots):
+        """Новая просьба (прежняя отменяется) → её номер."""
+        self._prune(sum(s.size for s in shots))
+        with self.lock:
+            self.job = secrets.token_hex(8)
+            self.want, self.paths, self.bad, self.bytes = {s.id: s for s in shots}, {}, set(), 0
+            os.makedirs(os.path.join(WORK, self.job), exist_ok=True)
+            return self.job
+
+    def cancel(self):
+        with self.lock:
+            self.job = ""
+
+    def state(self):
+        """(пришло байт, всего байт, кончилось ли)."""
+        with self.lock:
+            return self.bytes, sum(s.size for s in self.want.values()), len(self.paths) + len(self.bad) >= len(self.want)
+
+    def accept(self, job, i):
+        """Куда писать файл или None — такого не просили."""
+        with self.lock:
+            if not job or job != self.job or i not in self.want or i in self.paths:
+                return None
+            return os.path.join(WORK, job, f"{i}.part")
+
+    def step(self, job, n):
+        with self.lock:
+            if job != self.job:
+                return False
+            self.bytes += n
+            return True
+
+    def end(self, job, i, part, whole):
+        with self.lock:
+            path = ""
+            if whole and job == self.job:
+                s = self.want[i]
+                stem, ext = os.path.splitext(s.name)
+                path, n = os.path.join(os.path.dirname(part), s.name), 1
+                while os.path.exists(path):
+                    n += 1
+                    path = os.path.join(os.path.dirname(part), f"{stem} ({n}){ext}")
+                try:
+                    os.replace(part, path)
+                    os.utime(path, (s.mtime / 1000, s.mtime / 1000))
+                except OSError:
+                    path = path if os.path.isfile(path) else ""
+            if path:
+                self.paths[i] = path
+                self.have[i] = s, path
+                return
+            if job == self.job:
+                self.bad.add(i)
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+
+    def refused(self, job, i):
+        """Телефон сказал, что этот файл не отдаст."""
+        with self.lock:
+            if job == self.job and i in self.want and i not in self.paths:
+                self.bad.add(i)
+
+    def _prune(self, room):
+        """Место под новое: стираем с самых старых. Открытое в проигрывателе Windows стереть не даст — и не надо."""
+        size = sum(s.size for s, _p in self.have.values())
+        for i in list(self.have):
+            if size + room <= self.KEEP:
+                return
+            s, path = self.have[i]
+            try:
+                os.remove(path)
+            except OSError:
+                if os.path.exists(path):
+                    continue
+            del self.have[i]
+            size -= s.size
 
 
 def at_home(folders, items):

@@ -108,10 +108,10 @@ class MetaPage(QWidget):
         top.addWidget(self.files_reset)
         self.btn_recent = start_page.recent_button(self)
         top.addWidget(self.btn_recent)
-        choose = GlyphButton(self.colors, "folder", tr("Папка…"))
+        choose = GlyphButton(self.colors, "folder", tr("Папка"))
         choose.clicked.connect(self.choose)
         top.addWidget(choose)
-        self.btn_files = QPushButton(tr("Файлы…"))
+        self.btn_files = QPushButton(tr("Файлы"))
         self.btn_files.clicked.connect(self.choose_files)
         top.addWidget(self.btn_files)
         self._build_what()
@@ -137,7 +137,7 @@ class MetaPage(QWidget):
         self.copies.setPlaceholderText(tr("Папка для очищенных копий"))
         self.copies.textEdited.connect(self._copies_edited)
         crow.addWidget(self.copies, 1)
-        self.copies_choose = QPushButton(tr("Выбрать…"))
+        self.copies_choose = QPushButton(tr("Выбрать"))
         self.copies_choose.clicked.connect(self.choose_copies)
         crow.addWidget(self.copies_choose)
         root.addWidget(self.copies_row)
@@ -456,7 +456,7 @@ class MetaPage(QWidget):
         else:
             root = self.folder.text().strip().strip('"')
             if not root or not os.path.isdir(root):
-                U.warn(self, tr("Такой папки нет. Нажми «Папка…» и укажи папку."))
+                U.warn(self, tr("Такой папки нет. Нажми «Папка» и укажи папку."))
                 return
             self.cfg["meta_folder"] = root
             self.settings_changed.emit()
