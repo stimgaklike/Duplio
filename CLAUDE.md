@@ -53,6 +53,7 @@ python -X utf8 tests/e2e_convert.py <папка> dark # «Конвертация
 python -X utf8 tests/e2e_meta.py <папка> dark   # «Метаданные»: наборы, «было → стало», копии, замена, мин. окно
 python -X utf8 tests/e2e_download.py <папка> dark  # «Скачать»: поддельный yt-dlp — очередь, плейлист, причины, звук, «Сжать», мин. окно
 python -X utf8 tests/e2e_phone.py <папка> dark   # «С телефона»: включить, QR с экрана, 30 файлов, трей, смена адреса, выход
+python -X utf8 tests/e2e_gallery.py <папка> dark # «Галерея телефона»: альбомы, выделение, копировать, открыть, удалить, окна вопросов
 python -X utf8 tests/e2e_english.py <папка>     # в английском интерфейсе нет ни одной русской строки
 python tests/bench_resize.py                    # плавность (цель < 16 мс на шаг)
 python tests/bench_scan_lag.py <папка>          # отзывчивость окна во время поиска
