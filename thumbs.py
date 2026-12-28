@@ -7,7 +7,7 @@ import os
 from collections import OrderedDict
 
 from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
-from PySide6.QtGui import QImage, QImageReader
+from PySide6.QtGui import QIcon, QImage, QImageReader, QPainter, QPainterPath, QPixmap
 from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
 
 import dupcore
@@ -150,3 +150,81 @@ class Thumbs(QObject):
 
     def forget(self, path):
         self.cache.pop(path, None)
+
+    def release(self):
+        """Перед заменой файлов: очередь видео бросить, открытое закрыть — занятый файл Windows не отдаст."""
+        for path in self.video.queue:
+            self.pending.discard(path)
+        self.video.queue.clear()
+        path = self.video.current
+        if path:
+            self.video._finish(QImage())
+            self.forget(path)
+
+
+class TreePics(QObject):
+    """Маленькие картинки в строках списка — только тем, что на экране: из тысячи видно двадцать."""
+
+    def __init__(self, tree, side, column, path_of, find):
+        super().__init__(tree)
+        # side — сторона квадрата или (ширина, высота); find(путь) — строка, список строк или None
+        self.tree, self.column, self.path_of, self.find = tree, column, path_of, find
+        self.w, self.h = side if isinstance(side, tuple) else (side, side)
+        self.thumbs = None                      # с первой строкой: проигрыватель для кадров видео не бесплатный
+        self.done, self.paused = set(), False
+        tree.setIconSize(QSize(self.w, self.h))
+        blank = QPixmap(self.w, self.h)
+        blank.fill(Qt.transparent)
+        self.blank = QIcon(blank)               # место под картинку сразу: иначе имя прыгнет вправо
+        self.timer = QTimer(self, singleShot=True, interval=60)
+        self.timer.timeout.connect(self._look)
+        tree.verticalScrollBar().valueChanged.connect(lambda _v: self.timer.start())
+
+    def reset(self):
+        """Строки построены заново."""
+        self.paused = False
+        self.done.clear()
+        self.timer.start()
+
+    def _look(self):
+        if self.paused:
+            return
+        it, height = self.tree.itemAt(4, 4), self.tree.viewport().height()
+        while it is not None and self.tree.visualItemRect(it).top() < height:
+            path = self.path_of(it)
+            if path not in self.done and os.path.exists(path):
+                if self.thumbs is None:
+                    self.thumbs = Thumbs(max(self.w, self.h) * 2)
+                    self.thumbs.ready.connect(self._ready)
+                img = self.thumbs.get(path)
+                if img is not None:
+                    self._ready(path, img)
+            it = self.tree.itemBelow(it)
+
+    def _ready(self, path, img):
+        rows = self.find(path)
+        rows = rows if isinstance(rows, list) else [rows] if rows is not None else []
+        if not rows or img.isNull():
+            return
+        self.done.add(path)
+        w, h = self.w * 2, self.h * 2
+        img = img.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        pix = QPixmap(w, h)
+        pix.fill(Qt.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.Antialiasing)
+        shape = QPainterPath()
+        shape.addRoundedRect(0, 0, w, h, 10, 10)
+        p.setClipPath(shape)
+        p.drawImage((w - img.width()) // 2, (h - img.height()) // 2, img)
+        p.end()
+        icon = QIcon(pix)
+        icon.addPixmap(pix, QIcon.Selected)     # выделенная строка — своими цветами, а не синим
+        for it in rows:
+            it.setIcon(self.column, icon)
+
+    def release(self):
+        """Файлы сейчас заменят: закрыть открытые и новых не открывать до reset()."""
+        self.paused = True
+        if self.thumbs is not None:
+            self.thumbs.release()

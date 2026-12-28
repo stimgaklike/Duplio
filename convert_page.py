@@ -40,25 +40,30 @@ class SurveyBridge(QObject):
 class ConvertPage(CompressPage):
     FOLDER_KEY = "convert_folder"
     WHAT = "Конвертация"
+    RECENT_KEY = "convert_recent"
+    ART = "convert"
     SAVES = False               # размер может и вырасти — «освободится» не пишем
     GOOD = 5                    # «Как» — зелёным
     RIGHT = (3, 4)              # «Было», «Стало»
-    WIDTHS = (84, 126, 126, 76, 76, 112)    # вместе с «Где лежит» — без прокрутки вбок
-    SPLIT = [780, 440]                      # столбцов больше; кадру видео хватает и узкой панели
+    WIDTHS = (60, 172, 134, 80, 80, 128)    # вместе с «Где лежит» — без прокрутки вбок
+    SPLIT = [810, 410]                      # столбцов больше; кадру видео хватает и узкой панели
 
     def texts(self):
         return {
             "title": tr("Конвертация в другой формат"),
+            "ask": tr("Что превратить в другой формат?"),
+            "about": tr("Чтобы видео открывалось везде: на телевизоре, телефоне, в чате"),
             "start": tr("Подготовить файлы"),
             "idle": tr("Выбери папку с видео."),
             "empty": tr("Здесь появятся новые файлы.\n\nОригиналы не изменятся, пока ты не согласишься."),
             "preparing": tr("Готовлю… Новые файлы появятся здесь сразу, по одному."),
             "step": lambda done, total: tr("Готовлю файлы · {done} из {total}", done=done, total=total),
             "window": lambda pct: tr("{app} — конвертация, {pct}%", app=U.APP_TITLE, pct=pct),
-            "nothing": lambda t: tr("Готово за {t}. Конвертировать нечего.", t=t),
+            "nothing": lambda t: tr("Конвертировать нечего"),
             "nothing_why": tr("Ни один файл не удалось перевести — причины по кнопке «Не конвертированы»."),
             "none_found": tr("Подходящих видео в папке нет."),
-            "other_type": lambda n: tr(" Перетащенных файлов другого типа: {n} — их программа пока не "
+            "pick": tr("Какие файлы конвертировать"),
+            "other_type": lambda n: tr(" Файлов другого типа: {n} — их программа пока не "
                                        "конвертирует.", n=n),
             "skipped": lambda n: tr("Не конвертированы: {n}", n=n),
             "columns": [tr("Взять"), tr("Файл"), tr("Станет"), tr("Было"), tr("Стало"), tr("Как"),
@@ -73,26 +78,15 @@ class ConvertPage(CompressPage):
 
     # ---------- карточка
 
-    def _build_options(self, grid):
+    def _build_options(self, top, root):
         self.mode_btns = {}
         self.prepared = None                       # с какими настройками подготовлено (_settings)
         self.survey, self.survey_root, self.surveying = None, None, False    # группы (convcore.survey)
-        grid.addWidget(U.label(tr("Во что"), "strong"), 1, 0)
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        self.preset_group = QButtonGroup(self)
-        self.preset_btns = {}
         chips = [(GROUPS, tr("Подобрать для каждого"))] + [(k, tr(v[0])) for k, v in convcore.PRESETS.items()]
-        for key, name in chips:
-            b = QPushButton(name, objectName="chip", checkable=True)
-            self.preset_group.addButton(b)
-            b.toggled.connect(lambda on, k=key: on and self._preset_picked(k))
-            row.addWidget(b)
-            self.preset_btns[key] = b
-        row.addStretch()
-        grid.addLayout(row, 1, 1)
+        self.preset_btn, self.preset_btns = U.choice(self, self.colors, chips, self._preset_picked, tr("Во что"))
+        top.addWidget(self.preset_btn)
         self.preset_text = WrapLabel("", "muted")
-        grid.addWidget(self.preset_text, 2, 1)
+        root.addWidget(self.preset_text)
 
         self.custom = QWidget()
         cg = QGridLayout(self.custom)
@@ -122,19 +116,17 @@ class ConvertPage(CompressPage):
                                             "кодек ей не по силам (VP9), кодирует процессор."))
         self.combos["audio"].setToolTip(tr("«Как есть» — звук копируется, если новый формат его хранит, "
                                            "иначе переводится в обычный для формата (AAC, в WebM — Opus)."))
-        grid.addWidget(self.custom, 3, 1)
+        root.addWidget(self.custom)
 
         self.hint = WrapLabel("", "warn")
-        grid.addWidget(self.hint, 4, 1)
+        root.addWidget(self.hint)
 
-    def _build_action_extra(self, act):
-        # Результат — галочкой в строке кнопок: отдельная строка карточки не влезала в окно минимального размера.
+    def _build_action_extra(self, bottom):
         self.keep_box = QCheckBox(tr("Оставить оригиналы"))
         self.keep_box.setToolTip(tr("Новые файлы лягут рядом с оригиналами, оригиналы останутся на месте. Без "
                                     "галочки оригинал уходит в Корзину, новый файл встаёт на его место."))
         self.keep_box.toggled.connect(self._keep_toggled)
-        act.addWidget(self.keep_box)
-        act.addSpacing(16)
+        bottom.addWidget(self.keep_box)
 
     def _finish_build(self):
         self._loading = True
@@ -149,6 +141,13 @@ class ConvertPage(CompressPage):
         self.keep_box.setChecked(bool(self.cfg.get("convert_beside")))
         self._restoring = False
         self._update_hint()
+
+    def start_options(self):
+        return (self.preset_btn,)
+
+    def recent_text(self, r):
+        return tr("конвертировать нечего") if not r["n"] else \
+            tr("сделано: {n}", n=num(r["n"])) if r["done"] else tr("готово к замене: {n}", n=num(r["n"]))
 
     def preset(self):
         return next((k for k, b in self.preset_btns.items() if b.isChecked()), GROUPS)
@@ -247,12 +246,12 @@ class ConvertPage(CompressPage):
 
     # ---------- «Подобрать для каждого»: группы
 
-    def _build_rest(self, root, card, cl):
-        super()._build_rest(root, card, cl)
+    def _build_rest(self, root):
+        super()._build_rest(root)
         self.survey_bridge = SurveyBridge()
         self.survey_bridge.progress.connect(self._survey_progress)
         self.survey_bridge.done.connect(self._survey_done)
-        page, lay = U.card(margins=(16, 14, 16, 14), spacing=10)
+        page, lay = U.card(margins=(0, 14, 0, 0), spacing=10)
         self.groups_scroll = QScrollArea(widgetResizable=True)
         self.groups_scroll.setFrameShape(QFrame.NoFrame)
         self.groups_body = QWidget()
@@ -285,6 +284,9 @@ class ConvertPage(CompressPage):
         look = self.preset() == GROUPS and not self._surveyed()
         self.btn_start.setText(tr("Посмотреть файлы") if look else self.T["start"])
         self._update_summary()                      # подсказка у серой «Заменить» называет эту кнопку
+
+    def file_exts(self):
+        return convcore.inputs(self.target()) if self.preset() != GROUPS else set(dupcore.VIDEO_EXT) | {".qt"}
 
     def use_folder(self, path):
         super().use_folder(path)
@@ -320,14 +322,16 @@ class ConvertPage(CompressPage):
             return
         root = self._root()
         if not root or (isinstance(root, str) and not os.path.isdir(root)):
-            U.warn(self, tr("Такой папки нет. Нажми «Выбрать…» и укажи папку."))
+            U.warn(self, tr("Такой папки нет. Нажми «Папка…» и укажи папку."))
             return
-        self.surveying = True
+        self.surveying, self.outcome = True, ""
+        self.show_work()
         self.btn_start.setEnabled(False)
         U.why(self.btn_start, tr("Подожди: смотрю, какие тут файлы."))
         self.step_text.setText(tr("Смотрю, какие тут видео…"))
         self.status.setText("")
         self.bar.setRange(0, 0)
+        self.bar.show()
         log.info("Конвертация: смотрю %s", root)
         threading.Thread(target=lambda: self.survey_bridge.done.emit(
             convcore.survey(list(root) if isinstance(root, tuple) else root,
@@ -342,10 +346,12 @@ class ConvertPage(CompressPage):
 
     def _survey_done(self, res):
         self.surveying = False
+        self.outcome = "warn" if res.unreadable else "ok"          # группы ждут выбора
         self.btn_start.setEnabled(True)
         U.why(self.btn_start, "")
         self.bar.setRange(0, 1000)
         self.bar.setValue(0)
+        self.bar.setVisible(self.busy)
         self.survey, self.survey_root = res, self._looking_root
         n = sum(len(g.files) for g in res.groups)
         log.info("Конвертация: групп %d, видео %d, не прочитались %d", len(res.groups), n, len(res.unreadable))
@@ -468,7 +474,7 @@ class ConvertPage(CompressPage):
         groups = self.stack.currentIndex() == 2
         # на шаге групп отмечать и заменять ещё нечего — эти кнопки только путают
         for b in (self.btn_mark_all, self.btn_unmark, self.btn_replace):
-            b.setVisible(not groups)
+            b.setVisible(not groups and bool(self.ready))
         self.cmp_title.setText(tr("Что будет") if groups else tr("Было → стало"))
         if groups:
             self._plan_text()

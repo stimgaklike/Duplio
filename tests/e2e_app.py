@@ -97,7 +97,10 @@ _hook = sys.excepthook
 sys.excepthook = lambda *exc: (slot_errors.append(exc), _hook(*exc))
 cfg = settings.load()
 cfg["theme"] = mode
+cfg["dup_view"] = "rows"                                  # старые проверки — про строки; крупный вид ниже отдельно
 w = app.MainWindow(cfg)
+w.setMinimumSize(1040 + app.Rail.W, 700)      # как на обычном экране: у offscreen он всего 800 точек
+w.resize(1420, 880)
 w.show()
 p = w.dups
 fails = []
@@ -126,18 +129,27 @@ check([w.tabs.tabText(i) for i in range(w.tabs.count())] == ["Дубликаты
                                                              "Скачать", "С телефона", "Настройки"], "семь вкладок")
 shot("qt_start.png")
 
-# Шапка: кроме знака, надписи и вкладок — ровный фон, без рамок и полос; знак на одной линии с вкладками.
-hdr = w.tabs.header
+# Столбец слева: кроме знака и вкладок — ровный фон, справа одна линия; знак по одной оси с вкладками.
+hdr = w.tabs.rail
 himg = hdr.grab().toImage()
 brand = hdr.layout().itemAt(0).widget()
-# Пустые места шапки: левый край до знака и правая часть после вкладок.
-empty_x = (2, brand.geometry().left() + 4, himg.width() - 4, w.tabs.tabBar().geometry().right() + 20)
-odd = {himg.pixelColor(x, y).name() for x in empty_x for y in range(0, himg.height() - 2)}
-check(odd == {w.colors["bg"]}, f"в шапке нет лишних рамок и полос (цвета: {sorted(odd)})")
+odd = {himg.pixelColor(x, y).name() for x in (1, himg.width() - 4) for y in range(himg.height())}
+check(odd == {w.colors["rail"]}, f"в столбце вкладок нет лишних рамок и полос (цвета: {sorted(odd)})")
 bar = w.tabs.tabBar()
-mid_brand = brand.mapTo(w, brand.rect().center()).y()
-mid_tab = bar.mapTo(w, bar.tabRect(0).center()).y()
-check(abs(mid_brand - mid_tab) <= 3, f"знак на одной линии с вкладками ({mid_brand} и {mid_tab})")
+mid_brand = brand.mapTo(w, brand.rect().center()).x()
+mid_tab = bar.mapTo(w, bar.tabRect(0).center()).x()
+check(abs(mid_brand - mid_tab) <= 2, f"знак по одной оси с вкладками ({mid_brand} и {mid_tab})")
+from PySide6.QtGui import QFont, QFontMetrics  # noqa: E402
+bold = QFont(bar.font())
+bold.setPixelSize(13)
+bold.setBold(True)
+tight = [bar.tabText(i) for i in range(bar.count())
+         if QFontMetrics(bold).horizontalAdvance(bar.tabText(i)) > bar.tabRect(i).width() - 12]
+check(not tight, f"у подписей вкладок есть поля: {tight}")
+bimg = bar.grab().toImage()
+inks = [sum(bimg.pixelColor(x, y).name() == w.colors["ink"] for x in range(0, bimg.width())
+            for y in range(bar.tabRect(i).top(), bar.tabRect(i).bottom())) for i in range(bar.count())]
+check(inks[0] > 100 and not any(inks[1:]), f"зелёная только открытая вкладка {inks}")
 
 
 def text_width(img):
@@ -156,38 +168,141 @@ def text_width(img):
     return (max(cols) - min(cols)) if cols else 0
 
 
-def chips_fit():
-    """Надпись чипа на экране такой же ширины, как в заведомо широком чипе, — значит, не обрезана."""
-    bad = []
-    for b in p.chips.values():
-        now_w = text_width(b.grab().toImage())
-        b.setFixedWidth(b.width() + 80)
-        pump(0.05)
-        wide_w = text_width(b.grab().toImage())
-        b.setMinimumWidth(0)
-        b.setMaximumWidth(16777215)
-        pump(0.05)
-        if now_w + 1 < wide_w:
-            bad.append(f"{b.text()}: {now_w} из {wide_w} px")
-    return bad
-
-
-before_state = {k: b.isChecked() for k, b in p.chips.items()}
-for state in (True, False):
-    for b in p.chips.values():
-        b.setChecked(state)
-    pump(0.2)
-    check(not chips_fit(), f"текст чипов влезает, когда они {'выбраны' if state else 'не выбраны'}: {chips_fit()}")
-for k, b in p.chips.items():
-    b.setChecked(before_state[k])
+# Начало: один вопрос, прежних папок ещё нет; галочки типов — в списке, кнопка говорит, что выбрано.
+from e2e_isolate import start_problems  # noqa: E402
+check(not start_problems(p), f"начало — по центру: {start_problems(p)}")
+w.resize(w.minimumSize())
+pump(0.3)
+check(not start_problems(p), f"и в окне минимального размера: {start_problems(p)}")
+w.resize(1420, 880)
 pump(0.2)
+kinds_ = p.kinds_btn.twins[0]
+check(p.pages.currentIndex() == 0 and not p.start_page.recent_title.isVisible(), "сразу — «Где искать дубликаты?», недавних ещё нет")
+was = {k: b.isChecked() for k, b in p.chips.items()}
+said = []
+for on in (("photo", "video"), ("audio",), ("photo", "video", "docs"), tuple(p.chips), ()):
+    for k, b in p.chips.items():
+        b.setChecked(k in on)
+    said.append(kinds_.text())
+check(said == ["Фото и видео", "Музыка", "Типов: 3", "Все типы", "Что искать"], f"кнопка типов говорит, что выбрано: {said}")
+for k, b in p.chips.items():
+    b.setChecked(was[k])
+kinds_.click()
+pump(0.3)
+check(p.kinds_popup.isVisible() and all(b.isVisible() for b in p.chips.values()), "список типов открылся")
+p.kinds_popup.grab().save(os.path.join(shots, "qt_kinds.png"))
+from collections import Counter as _C  # noqa: E402
+from PySide6.QtCore import QPoint as _P  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+pi = p.kinds_popup.grab().toImage()
+solid = _C((pi.pixelColor(x, y).name(), pi.pixelColor(x, y).alpha()) for x in range(12, pi.width() - 12, 3)
+           for y in range(12, pi.height() - 12, 3)).most_common(1)[0]
+check(solid[0] == (w.colors["surface2"], 255), f"у списка своя непрозрачная подложка: {solid}")
+r_ = p.chips["audio"]
+was_on = r_.isChecked()
+QTest.mouseClick(r_, Qt.LeftButton, pos=_P(r_.width() - 4, r_.height() // 2))
+check(r_.isChecked() != was_on and p.kinds_popup.isVisible(), "щелчок по пустому краю строки переключает, список остаётся")
+QTest.mouseClick(r_, Qt.LeftButton, pos=_P(r_.width() - 4, r_.height() // 2))
+p.kinds_popup.hide()                                        # так список закрывает нажатие по его же кнопке…
+kinds_.click()                                      # …и тут же приходит щелчок
+check(not p.kinds_popup.isVisible(), "второй щелчок по кнопке закрывает список, а не открывает заново")
+pump(0.3)
+kinds_.click()
+check(p.kinds_popup.isVisible(), "следующий — открывает")
+p.kinds_popup.hide()
 
 import dups_page as _dp
 _dp.QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: root)
 p.choose()
 pump(0.3)
+# С начального экрана — ту же папку, что уже стоит в поле (так у всех, кто открыл программу второй раз).
+one_ = next(os.path.join(d0, f) for d0, _s, fs in os.walk(root) for f in fs if f == "IMG_0002.jpg")
+stuck, old_pick = [], ui_util.pick_files
+ui_util.pick_files = lambda *a, **k: [one_]
+for how, go in (("выбор", p.choose), ("бросили папку", lambda: p.use_drop([root])), ("бросили файл", lambda: p.use_drop([one_])),
+                ("из второго запуска", lambda: w.open_folder(root)), ("копии файла", p.choose_files),
+                ("недавняя", lambda: p.use_folder(os.path.normpath(root)))):
+    p.folder.setText(os.path.dirname(one_) if how == "бросили файл" else os.path.normpath(root))
+    p.pages.setCurrentIndex(0)
+    go()
+    if p.pages.currentIndex() != 1:
+        stuck.append(how)
+ui_util.pick_files = old_pick
+p.use_only(None)
+p.set_folder(os.path.normpath(root))
+check(not stuck, f"папку выбрали — начальный экран ушёл, даже если она та же (застряло: {stuck})")
 check(p.folder.text() == os.path.normpath(root) and not p.busy, "выбор папки подставляет её, но поиск сам не начинается")
+check(p.pages.currentIndex() == 1 and p.btn_scan.isVisible() and not p.btn_stop.isVisible(), "папка выбрана — вид поиска, одна главная кнопка")
 check(p.btn_scan.text() == "Начать поиск", "кнопка «Начать поиск»")
+
+# Метки на вкладках: идёт (доля или бег), готово, не всё вышло, ошибка; открыл вкладку — метки нет.
+rail, kinds_seen = w.tabs.tabBar(), []
+
+
+def mark_colors(i):
+    from collections import Counter
+    r, img = bar.tabRect(i), rail.grab().toImage()
+    return Counter(img.pixelColor(x, y).name() for x in range(r.left(), r.right()) for y in range(r.top(), r.bottom()))
+
+
+w.tabs.setCurrentWidget(w.settings)
+clean = mark_colors(0)
+p._set_busy(True)
+p.bar.setRange(0, 0)
+w._show_marks()
+check(rail.marks[0] == ("work", None) and rail.spinner.isActive(), "идёт, сколько осталось неизвестно — метка бежит")
+a0 = mark_colors(0)
+p.bar.setRange(0, 1000)
+p.bar.setValue(250)
+w._show_marks()
+quarter = mark_colors(0)[w.colors["tab_work"]]
+p.bar.setValue(750)
+w._show_marks()
+check(rail.marks[0] == ("work", .75) and not rail.spinner.isActive() and mark_colors(0)[w.colors["tab_work"]] > quarter * 2
+      and a0 != clean, f"идёт — вкладка заполняется вместе с работой ({quarter} → {mark_colors(0)[w.colors['tab_work']]} точек)")
+shot("qt_mark_work.png")
+for kind, color in (("ok", "tab_work"), ("warn", "tab_warn"), ("fail", "tab_fail")):
+    p._set_busy(False)
+    p.outcome = kind
+    w._show_marks()
+    check(mark_colors(0)[w.colors[color]] > 2500 and rail.tabToolTip(0), f"метка «{kind}» видна, подсказка: {rail.tabToolTip(0)!r}")
+    shot(f"qt_mark_{kind}.png")
+w.tabs.setCurrentWidget(p)
+pump(0.1)
+check(not rail.marks[0] and not p.outcome and mark_colors(0)[w.colors["tab_fail"]] == 0, "открыл вкладку — метки больше нет")
+said_fail = []
+real_warn, ui_util.warn = ui_util.warn, lambda _p, text: said_fail.append(text)
+w.tabs.setCurrentWidget(w.settings)
+p._set_busy(True)
+p._failed("проверка")
+pump(0.5)
+check(len(said_fail) == 1 and "проверка" in said_fail[0], f"и причина показана: {said_fail}")
+check(rail.marks[0] == ("fail", None), "поиск упал, пока открыта другая вкладка, — метка ошибки сама")
+ui_util.warn = real_warn
+w.tabs.setCurrentWidget(p)
+p.bar.setValue(0)
+pump(0.1)
+
+# Копии одного файла: выбрали — ищется только он, остальных групп в списке нет.
+from PySide6.QtWidgets import QPushButton  # noqa: E402
+real_pick, one = ui_util.pick_files, None
+for d0, _s, fs in os.walk(root):
+    one = one or next((os.path.join(d0, f) for f in fs if f == "IMG_0002.jpg"), None)
+ui_util.pick_files = lambda *a, **k: [one]
+next(b for b in p.findChildren(QPushButton) if b.text() == "Найти копии файла…").click()
+pump(0.3)
+check(p.only_row.isVisible() and p.only_note.text() == "Ищу копии: IMG_0002.jpg" and not p.busy
+      and p.folder.text() == os.path.normpath(root), f"выбран файл: {p.only_note.text()!r}, папка поиска прежняя")
+shot("qt_only.png")
+p.start_scan()
+t0 = time.time()
+while p.busy and time.time() - t0 < 30:
+    pump(0.05)
+pump(0.6)
+check(len(p.groups) == 1 and one in [m.path for m in p.groups[0]], f"нашлась только его группа ({len(p.groups)})")
+next(b for b in p.findChildren(QPushButton) if b.text() == "Искать все копии").click()
+check(not p.only_row.isVisible() and p.only is None, "«Искать все копии» — снова вся папка")
+ui_util.pick_files = real_pick
 p.start_scan()
 t0 = time.time()
 while p.busy and time.time() - t0 < 30:
@@ -260,7 +375,7 @@ for wd in w.findChildren(QLabel):
                          f"чернил ×{gain:.2f}")
 check(not bad_fonts, f"выделенный текст — настоящим жирным, без подмены шрифта: {bad_fonts[:4]}")
 
-tr_choose = "Выбрать…"
+tr_choose = "Папка…"
 
 # Курсор и отклик: «пальчик» на всём нажимаемом; наведение и нажатие заметно меняют цвет.
 from PySide6.QtCore import QPoint  # noqa: E402
@@ -295,7 +410,7 @@ def lightness_gap(a, b):
 # заметность проверяем по цветам темы: наведённое отличается от обычного на ≥ 12 по яркости.
 weak = []
 for name, btn in (("обычная", next(b for b in w.findChildren(QPushButton) if b.text() == tr_choose)),
-                  ("главная", p.btn_scan), ("чип", p.chips["audio"])):
+                  ("главная", p.btn_scan), ("чип", w.meta.preset_btns["place"])):
     normal = face(btn)
     btn.setDown(True)
     pressed = face(btn)
@@ -330,8 +445,8 @@ check(set(p.cards) == {m.path for m in group}, f"в сравнении все {l
 check(all(c.thumb.pixmap() is not None and not c.thumb.pixmap().isNull() for c in p.cards.values()),
       "у всех карточек есть превью")
 check(p.cards[old].property("current") == "true", "выбранная копия подсвечена")
-check(p.cards[old].pill.text() == "Оставить" and
-      all(p.cards[m.path].pill.text() == "Удалить" for m in group if m.path != old), "подписи «Оставить/Удалить»")
+check(p.cards[old].pill.text() == "Останется" and
+      all(p.cards[m.path].pill.text() == "В Корзину" for m in group if m.path != old), "подписи «Останется / В Корзину»")
 other = next(m for m in group if m.path != old)
 p.cards[other.path].btn.click()
 pump()
@@ -340,6 +455,29 @@ check(other.path not in p.marked and p.items[other.path].checkState(0) == Qt.Unc
 p.cards[other.path].btn.click()
 pump()
 shot("qt_compare.png")
+
+# Крупный вид: те же группы и отметки, выбор общий с видом «строками».
+p.view_btns["big"].click()
+pump(1.2)
+check(p.stack.currentIndex() == 2 and p.model.rowCount() == len(p.groups) and p.cfg["dup_view"] == "big", "крупный вид: групп столько же, выбор запомнен")
+check(p.groups[p.big.currentIndex().row()] is group and set(p.cards) == {m.path for m in group}, "выбрана та же группа")
+row2 = next(i for i, g in enumerate(p.groups) if g is not group)
+p.big.setCurrentIndex(p.model.index(row2))
+pump(0.8)
+check(p.current_group is p.groups[row2] and p.current_path == p.groups[row2][0].path, "выбор в крупном виде меняет сравнение")
+check(p.cards and all(c.width() >= dups_page.CARD_W and c.geometry().right() <= p.cmp_scroll.viewport().width() + 1 for c in p.cards.values()), "карточки помещаются по ширине")
+from collections import Counter  # noqa: E402
+pic = p.big.viewport().grab(p.big.visualRect(p.model.index(row2))).toImage()
+check(len(Counter(pic.pixelColor(x, y).name() for x in range(10, 60, 2) for y in range(14, 60, 2))) > 3, "у группы — картинка")
+shot("qt_big.png")
+keep = next(m for m in p.groups[row2] if m.path in p.marked)
+p.cards[keep.path].only.emit(keep)
+pump(0.2)
+check(keep.path not in p.marked and all(m.path in p.marked for m in p.groups[row2] if m is not keep), "«Оставить только этот» с карточки")
+p.keep_only(p.groups[row2][0])
+p.view_btns["rows"].click()
+p.tree.setCurrentItem(p.items[old])
+pump(0.4)
 
 # Быстрый просмотр: большая картинка, листание стрелками, переключение отметки.
 ql = dups_page.QuickLook(p, group, 0)
@@ -377,13 +515,13 @@ def inside(widget):
 w.resize(w.minimumSize())
 pump(0.5)
 check(w.height() <= w.minimumHeight() + 2, f"окно сжато до минимума ({w.width()}x{w.height()})")
-for name, wdg in [("Удалить отмеченные", p.btn_delete), ("Найти дубликаты", p.btn_scan), ("Остановить", p.btn_stop)]:
+for name, wdg in [("Удалить отмеченные", p.btn_delete), ("Найти дубликаты", p.btn_scan)]:
     check(inside(wdg), f"кнопка «{name}» видна в окне минимального размера")
 check(p.tree.width() > 300, f"список не сжался ({p.tree.width()} px)")
 check(p.summary.width() >= p.summary.sizeHint().width(),
       f"строка итогов влезает целиком ({p.summary.width()} из {p.summary.sizeHint().width()} px)")
 shot("qt_min.png")
-w.resize(1320, 880)
+w.resize(1420, 880)
 pump(0.3)
 
 # Зазор между списком и сравнением; полоса прокрутки на длинном списке видна и заметна.
@@ -417,11 +555,23 @@ def visible_cards():
     return [c for c in p.cmp_body.findChildren(dups_page.FileCard) if c.isVisible()]
 
 
-check(cards_before > 0 and not p.cards and not visible_cards() and p.cmp_hint.isVisible(),
+check(cards_before > 0 and not p.cards and not visible_cards() and not p.side.isVisible(),
       f"после удаления в сравнении нет карточек удалённой группы (было {cards_before}, "
       f"видно {len(visible_cards())}, в словаре {len(p.cards)})")
 left = [f for f in glob.glob(os.path.join(root, "**", "*"), recursive=True) if os.path.isfile(f)]
 check(all(not os.path.exists(x) for x in marked_before), "все отмеченные ушли с диска")
+r0 = p.cfg["dup_recent"][0]
+check(r0["path"] == os.path.abspath(root) and r0["gone"] == len(marked_before) and r0["extra"] == 4
+      and settings.load()["dup_recent"] == p.cfg["dup_recent"], f"папка в недавних: нашлось и удалено ({r0['extra']}, {r0['gone']})")
+p.pages.setCurrentIndex(0)
+shot("qt_recent.png")
+rows_ = [b for b in p.start_page.rows if b.isVisible()]
+check(len(rows_) == len(p.cfg["dup_recent"]) and all(b.height() >= 48 for b in rows_) and rows_[0].note.startswith("Сегодня, удалено копий:")
+      and rows_[0].mapTo(w, rows_[0].rect().topLeft()).y() > p.start_page.recent_title.mapTo(w, p.start_page.recent_title.rect().bottomLeft()).y(),
+      f"недавние: строк столько, сколько папок, не сплющены и под заголовком ({[b.height() for b in rows_]})")
+rows_[0].click()
+pump(0.2)
+check(p.pages.currentIndex() == 1 and p.folder.text() == r0["path"] and not p.busy, "щелчок по недавней — папка подставлена, поиск сам не начался")
 check(len(left) == 9 - len(marked_before), f"на диске осталось {len(left)}")
 check(os.path.exists(old), "оставленный IMG_0001 на месте")
 check(p.groups == [] and p.stack.currentIndex() == 0, "после удаления групп нет, показана заглушка")
@@ -571,9 +721,54 @@ ui_util.ask_yes_no = lambda parent, text, **k: answers.append(("yesno", text)) o
 
 w.tabs.setCurrentWidget(w.settings)
 shot("qt_settings.png")
-w.settings.load_cards["fast"].radio.setChecked(True)
+st = w.settings
+check(st.theme_btns[mode if mode in st.theme_btns else "system"].isChecked() and st.load_text.text().startswith("Уступает"), "выбранное отмечено, под «Силой работы» — пояснение")
+st.load_btns["fast"].click()
+check("SSD" in st.load_text.text(), "выбрал другое — пояснение другое")
+
+
+def settings_problems():
+    """Карточки: в широком окне рядом, в узком друг под другом; ничего не обрезано."""
+    from PySide6.QtWidgets import QAbstractButton, QFrame, QLabel
+    bad, cards = [], [x for x in st.findChildren(QFrame) if x.objectName() == "panel"]
+    lefts = {x.mapTo(st.widget(), x.rect().topLeft()).x() for x in cards}
+    if len(lefts) != (2 if st.viewport().width() >= 860 else 1):
+        bad.append(f"столбцов {len(lefts)} при ширине {st.viewport().width()}")
+    if st.widget().width() > st.viewport().width():
+        bad.append("шире окна")
+    for x in st.findChildren(QLabel):
+        if x.isVisible() and x.text() and x.wordWrap() and x.height() + 1 < x.heightForWidth(x.width()):
+            bad.append(f"обрезано «{x.text()[:20]}»")
+    for x in st.findChildren(QAbstractButton):
+        if x.isVisible() and x.width() + 1 < x.sizeHint().width():
+            bad.append(f"сжата «{x.text()}»")
+    return bad
+
+
+check(not settings_problems(), f"раскладка настроек {settings_problems()}")
+size, low = w.size(), w.minimumSize()
+w.setMinimumSize(700, 600)
+for page_ in range(w.tabs.stack.count()):
+    w.tabs.stack.widget(page_).setMinimumWidth(1)
+w.resize(860, 800)
+pump(0.3)
+check(st.viewport().width() < 860 and not settings_problems(), f"узкое окно — один столбец {settings_problems()}")
+shot("qt_settings_narrow.png")
+w.setMinimumSize(low)
+w.resize(size)
+pump(0.2)
+last = rail.count() - 1
+plate = rail.plate_of(last)
+check(rail.height() - plate.bottom() <= rail.FOOT + 2, f"«Настройки» — внизу столбца ({plate.bottom()} из {rail.height()})")
+w.tabs.setCurrentWidget(p)
+from PySide6.QtCore import QPoint  # noqa: E402
+from PySide6.QtTest import QTest as Q  # noqa: E402
+Q.mouseClick(rail, Qt.LeftButton, Qt.NoModifier, QPoint(50, plate.top() - 20))
+check(w.tabs.currentWidget() is p, "щелчок по пустоте над ними ничего не открывает")
+Q.mouseClick(rail, Qt.LeftButton, Qt.NoModifier, plate.center())
+check(w.tabs.currentWidget() is st, "щелчок по «Настройкам» — открывает")
 pump()
-check(cfg["load"] == "fast" and "быстрая" in p.load_text.text(), "выбор нагрузки доходит до вкладки поиска")
+check(cfg["load"] == "fast", "выбор нагрузки сохранён — поиск берёт его оттуда")
 check(os.path.exists(settings.PATH), "настройки сохранены (во временную папку теста)")
 w.tabs.setCurrentWidget(w.compress)
 shot("qt_compress.png")

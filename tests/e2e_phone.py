@@ -7,6 +7,8 @@
 
 import atexit
 import http.client
+import json
+import ssl
 import os
 import shutil
 import socket
@@ -23,6 +25,7 @@ tmp_cfg = tempfile.mkdtemp(prefix="dup_cfg_")
 atexit.register(shutil.rmtree, tmp_cfg, True)
 settings.DIR, settings.PATH = tmp_cfg, os.path.join(tmp_cfg, "settings.json")
 
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton  # noqa: E402
 
 qapp = QApplication(sys.argv)
@@ -32,6 +35,7 @@ import e2e_isolate  # noqa: E402,F401  — рабочие папки всех в
 import phone_page  # noqa: E402
 import phonecore  # noqa: E402
 import qrcore  # noqa: E402
+import securecore  # noqa: E402
 from PySide6.QtGui import QColor, QImage  # noqa: E402
 import ui_util  # noqa: E402
 
@@ -55,6 +59,8 @@ cfg["theme"] = mode
 to = os.path.join(root, "С телефона")
 cfg["phone_folder"] = to
 w = app.MainWindow(cfg)
+w.setMinimumSize(1040 + app.Rail.W, 700)      # как на обычном экране: у offscreen он всего 800 точек
+w.resize(1420, 880)
 w.show()
 d = w.phone
 w.tabs.setCurrentWidget(d)
@@ -88,9 +94,30 @@ def shot(name):
     w.grab().save(os.path.join(shots, name))
 
 
+linked = {}                       # номер и ключ телефона, как их помнит приложение
+
+
+def tls():
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    return http.client.HTTPSConnection(d.rc.ip, d.rc.port, timeout=20, context=ctx)
+
+
+def link(phone="00112233445566ff", name="Galaxy S24 Ultra"):
+    """Телефон отсканировал код с экрана — ровно то, что в нём написано."""
+    c, n, key = tls(), "0f" * 16, d.address.text().split("#")[1]
+    c.request("POST", "/pair", json.dumps({"id": phone, "n": n, "name": name, "join": True,
+                                           "m": securecore.seal(key, f"phone {phone} {n} 1 {d.rc.cert}")}))
+    r = c.getresponse()
+    got = json.loads(r.read())
+    c.close()
+    linked["X-Duplio"] = phone + "." + got.get("secret", "")
+    return r.status
+
+
 def put(name, body, batch, total):
-    c = http.client.HTTPConnection("127.0.0.1", d.rc.port, timeout=20)
-    c.request("PUT", "/" + d.rc.token, body, {"X-Name": quote(name), "X-Batch": batch, "X-Total": str(total)})
+    c = tls()
+    c.request("PUT", "/app", body, linked | {"X-Name": quote(name), "X-Batch": batch, "X-Total": str(total)})
     code = c.getresponse().status
     c.close()
     return code
@@ -103,8 +130,10 @@ def phone(names, batch, total=None):
 
 
 def half():
-    s = socket.create_connection(("127.0.0.1", d.rc.port))
-    s.sendall(f"PUT /{d.rc.token} HTTP/1.1\r\nContent-Length: 999999\r\nX-Name: cut.jpg\r\nX-Batch: h\r\n\r\n".encode() + b"x" * 500)
+    c = tls()
+    c.connect()
+    s = c.sock
+    s.sendall(f"PUT /app HTTP/1.1\r\nX-Duplio: {linked['X-Duplio']}\r\nContent-Length: 999999\r\nX-Name: cut.jpg\r\nX-Batch: h\r\n\r\n".encode() + b"x" * 500)
     return s
 
 
@@ -115,6 +144,9 @@ def problems():
     for x in d.findChildren(QLabel):
         if x.isVisible() and x.text() and x.wordWrap() and x.height() + 1 < x.heightForWidth(x.width()):
             bad.append(f"обрезан текст «{x.text()[:25]}»")
+    for x in d.findChildren(QLabel):
+        if x.isVisible() and x.text() and not x.wordWrap() and x.width() + 1 < x.sizeHint().width():
+            bad.append(f"обрезана строка «{x.text()[:25]}»")
     for x in d.findChildren(QPushButton) + d.findChildren(QLineEdit):
         if x.isVisible():
             hint = x.sizeHint() if isinstance(x, QPushButton) else x.minimumSizeHint()
@@ -141,24 +173,45 @@ def qr_on_screen():
 pump()
 check(not d.rc.on and closed(), "сразу приём выключен: порт закрыт")
 check(not os.path.exists(to), "папка без спроса не создаётся")
-check(not d.qr.isVisible() and d.btn_on.text() == "Включить приём", "видно, что приём выключен")
+check(not d.qr.isVisible() and d.btn_on.isVisible() and d.btn_on.text() == "Включить приём", "видно, что приём выключен")
+check(not any(x.isVisible() for x in (d.btn_send, d.btn_link, d.btn_phones, d.btn_unsend)), "и лишних кнопок нет")
 check(not problems(), f"раскладка до включения {problems()}")
 shot("phone_1_off.png")
 d.btn_on.click()
 pump()
 check(d.rc.on and not closed(), "кнопка включила приём")
+check(not d.side.isVisible(), "телефона ещё нет — пустого столбца слева тоже")
 check(phonecore.TOKEN.fullmatch(settings.load()["phone_token"]) and settings.load()["phone_on"], "код и включение сохранены")
 check(qr_on_screen() == qrcore.matrix(d.rc.url), "QR-код на экране — ровно адрес приёма")
+check(not d.btn_phones.isVisible(), "телефонов ещё нет — и списка нет")
+check(d.stack.currentIndex() == 0 and d.qr.isVisible() and not d.btn_on.isVisible(), "телефона нет — на экране код")
 check(not problems(), f"раскладка с QR-кодом {problems()}")
 shot("phone_2_qr.png")
+check(link() == 200 and wait(lambda: d.btn_phones.isVisible()), "телефон подключился по коду с экрана")
+check(d.btn_phones.text() == "Galaxy S24 Ultra" and d.btn_send.isVisible() and d.side.isVisible(), "слева — имя телефона, можно отправлять ему")
+check(d.stack.currentIndex() == 2 and d.idle.isVisible() and not d.qr.isVisible(), "код больше не нужен — вместо него подсказка")
+check(not problems(), f"раскладка с подключённым телефоном {problems()}")
+shot("phone_2_idle.png")
+check(not d.btn_link.isVisible(), "ссылка «Подключить» на виду не нужна — она в меню телефона")
+next(a for a in d.phones_menu().actions() if a.text() == "Подключить ещё телефон").trigger()
+check(d.qr.isVisible() and d.btn_link.text() == "Назад", "«Подключить ещё телефон» — снова код")
+check(d.step_text.text() == "Телефон подключён" and [p["name"] for p in settings.load()["phones"]] == ["Galaxy S24 Ultra"],
+      "имя видно, связка сохранена")
+check(qr_on_screen() == qrcore.matrix(d.rc.url) and d.address.text() == d.rc.url, "на экране сразу новый ключ")
+d.btn_link.click()
+check(d.idle.isVisible(), "«Назад» — обратно к подсказке")
+d.btn_more.click()
+pump()
+check(d.more.isVisible() and d.btn_off.isVisible() and not d.sort.isChecked(), "«⋯» — раскладка по папкам, страница, выключить")
+d.more.grab().save(os.path.join(shots, "phone_6_more.png"))
+d.more.hide()
 
 s = half()
 check(wait(lambda: d.busy and "Принимаю 1 из 1" in d.step_text.text()), "ход виден")
 check("приём с телефона" in w.busy_note()[1], "при выходе посреди приёма программа спросит")
 yes[0] = False
-d.btn_on.click()
+d.btn_off.click()
 check(d.rc.on and cfg["phone_on"], "«Продолжить приём» — ничего не выключено")
-d._folder_edited()
 address[0] = "127.0.0.2"
 d._check_net()
 check(d.rc.ip == "127.0.0.1", "посреди приёма адрес не меняется")
@@ -171,11 +224,20 @@ check(wait(lambda: not d.busy), "телефон пропал — приём па
 
 names = [f"IMG_{i:03}.jpg" for i in range(30)]
 t = phone(names, "one")
-check(wait(lambda: d.tree.topLevelItemCount() == 30 and not d.busy), "30 файлов в списке")
+check(wait(lambda: d.grid.count() == 30 and not d.busy), "30 файлов в списке")
 t.join()
 check(sorted(os.listdir(to)) == names, "и в папке, без лишнего")
 check(d.step_text.text().startswith("Принято: 30"), d.step_text.text())
-check(d.stack.currentIndex() == 1 and len(d.selected()) == 30, "список открыт, пришедшее выделено")
+long_text, d_text = d.step_text.text(), d.step_text
+d_text.setText("Принимаю 12 из 30 · очень длинная строка на две строчки")
+pump()
+two = d_text.height()
+d_text.setText(long_text)
+pump()
+check(d_text.height() < two, f"под короткой надписью нет дыры от длинной ({two} → {d_text.height()})")
+check(d.bar.kind == "done" and d.bar.value() == 1000, "кольцо полное, с галочкой")
+check(d.stack.currentIndex() == 1 and d.count.text() == "Принято: 30 файлов" and not d.selected()
+      and d.btn_do.text() == "Что сделать со всеми", f"принятое на экране: {d.count.text()}, «{d.btn_do.text()}»")
 check(not notes, "окно на виду — уведомления нет")
 check(not problems(), f"раскладка со списком {problems()}")
 shot("phone_3_list.png")
@@ -186,42 +248,88 @@ with open(os.path.join(root, "red.jpg"), "rb") as f:
     red = f.read()
 t = threading.Thread(target=lambda: (put("красная.jpg", red, "pic", 2), put("текст.txt", b"abc", "pic", 2)))
 t.start()
-wait(lambda: d.tree.topLevelItemCount() == 32 and not d.busy)
+wait(lambda: d.grid.count() == 32 and not d.busy)
 t.join()
-check(wait(lambda: len(d.selected()) == 2), "новая пачка сменила прежнее выделение")
 
 
-def icon_color(name):
-    it = next(x for x in (d.tree.topLevelItem(i) for i in range(d.tree.topLevelItemCount())) if x.text(0) == name)
-    r = d.tree.visualItemRect(it)
-    img = d.tree.viewport().grab().toImage()
+def cell(name):
+    it = next(x for x in (d.grid.item(i) for i in range(d.grid.count())) if x.text() == name)
+    return it, d.grid.visualItemRect(it)
+
+
+def spot(name, dx=0, dy=0):
+    """Цвет точки картинки: середина и сдвиг от неё."""
+    box = d.cell.box(cell(name)[1])
+    img = d.grid.viewport().grab().toImage()
     k = img.devicePixelRatio()
-    return img.pixelColor(int((r.left() + 4 + phone_page.PIC / 2) * k), int(r.center().y() * k))
+    return img.pixelColor(int((box.center().x() + dx) * k), int((box.center().y() + dy) * k))
 
 
-d.tree.scrollToTop()
-d.tree.clearSelection()
-check(wait(lambda: icon_color("красная.jpg").red() > 180 and icon_color("красная.jpg").green() < 80), "превью фото — в строке")
-check(wait(lambda: "текст" not in str([k for k in d.by_path])), "у прочих файлов — значок")
-check(all(not d.tree.topLevelItem(i).icon(0).isNull() for i in range(32)), "место под превью есть у всех строк")
-check({d.tree.visualItemRect(d.tree.topLevelItem(i)).height() for i in range(32)} == {phone_page.PIC + 8}, "строки одной высоты, превью влезает целиком")
+def red_at(dx=0, dy=0):
+    c = spot("красная.jpg", dx, dy)
+    return c.red() > 180 and c.green() < 80
+
+
+d.grid.scrollToTop()
+check(wait(red_at), "превью фото — в клетке")
+half_w, half_h = d.cell.box(cell("красная.jpg")[1]).width() // 2 - 8, phone_page.PIC_H // 2 - 8
+check(all(red_at(x, y) for x in (-half_w, half_w) for y in (-half_h, half_h)), "и заполняет её до краёв")
+check(d.cell.picture(os.path.join(to, "текст.txt")) is None and not d.cell.file_icon("текст.txt").isNull(), "у прочих файлов — значок")
+
+
+def grid_problems():
+    """Клетки одинаковые, ряд занимает всю ширину, вбок не прокручивается, подпись помещается."""
+    bad, wide = [], d.grid.viewport().width()
+    rects = [d.grid.visualItemRect(d.grid.item(i)) for i in range(min(d.grid.count(), 12))]
+    row = [r for r in rects if r.top() == rects[0].top()]
+    if len({(r.width(), r.height()) for r in rects}) != 1:
+        bad.append("клетки разные")
+    if row[-1].right() >= wide or len(rects) > len(row) and wide - row[-1].right() > phone_page.CELL_W / 2:
+        bad.append(f"ряд {row[-1].right()} из {wide}")
+    if rects[0].width() < phone_page.CELL_W:
+        bad.append(f"клетка уже положенного: {rects[0].width()}")
+    if d.cell.box(rects[0]).bottom() + 28 > rects[0].bottom():
+        bad.append("подпись не помещается")
+    return bad
+
+
+def name_ink():
+    """Фон под подписью клетки и самый заметный на нём цвет — имя должно читаться."""
+    r = cell("красная.jpg")[1]
+    img, k = d.grid.viewport().grab().toImage(), d.grid.devicePixelRatioF()
+    box = d.cell.box(r)
+    pts = [img.pixelColor(int(x * k), int(y * k)) for x in range(box.left(), box.left() + 60) for y in range(box.bottom() + 6, box.bottom() + 28)]
+    back = img.pixelColor(int((box.right() - 2) * k), int((box.bottom() + 16) * k))
+    return back.name(), max(abs(c.lightness() - back.lightness()) for c in pts)
+
+
+check(name_ink()[0] == w.colors["bg"] and name_ink()[1] > 120, f"фон сетки — цвет окна, имена читаются ({name_ink()})")
+check(not grid_problems(), f"сетка ровная: {grid_problems()}")
 shot("phone_5_thumbs.png")
-d.tree.topLevelItem(0).setSelected(True)
-d.tree.topLevelItem(1).setSelected(True)
-urls = {os.path.normpath(u.toLocalFile()) for u in d.tree.mimeData(d.tree.selectedItems()).urls()}
+QTest.mouseClick(d.grid.viewport(), phone_page.Qt.LeftButton, phone_page.Qt.NoModifier, cell("красная.jpg")[1].center())
+QTest.mouseClick(d.grid.viewport(), phone_page.Qt.LeftButton, phone_page.Qt.ControlModifier, cell("текст.txt")[1].center())
+check(d.chosen.text() == "выбрано: 2" and d.btn_do.text() == "Что сделать с выбранными", f"щёлкнул — выбрано: {d.chosen.text()}")
+frame = spot("красная.jpg", 0, -(phone_page.PIC_H // 2))
+want = QColor(w.colors["ink"])
+check(abs(frame.red() - want.red()) + abs(frame.green() - want.green()) + abs(frame.blue() - want.blue()) < 60,
+      f"выбранное — в рамке ({frame.name()}, ждали {want.name()})")
+shot("phone_5_chosen.png")
+urls = {os.path.normpath(u.toLocalFile()) for u in d.grid.mimeData(d.grid.selectedItems()).urls()}
 check(urls == {os.path.join(to, "красная.jpg"), os.path.join(to, "текст.txt")}, "мышкой наружу уходят сами файлы")
-check(d.tree.supportedDropActions() == phone_page.Qt.CopyAction, "только копия: перетаскивание не уносит файл")
-for it in d.tree.findItems("IMG_", phone_page.Qt.MatchStartsWith):
+check(d.grid.supportedDropActions() == phone_page.Qt.CopyAction, "только копия: перетаскивание не уносит файл")
+d.grid.clearSelection()
+for it in d.grid.findItems("IMG_", phone_page.Qt.MatchStartsWith):
     it.setSelected(True)
-d.tree.topLevelItem(0).setSelected(False)
-d.tree.topLevelItem(1).setSelected(False)
-d.btn_to["compress"].click()
+next(a for a in d.do_menu().actions() if a.text() == "Сжать").trigger()
 check(w.tabs.currentWidget() is w.compress and len(w.compress.drop_files or []) == 30, "«Сжать» — эти 30 файлов во вкладке «Сжатие»")
+d.grid.clearSelection()
+next(a for a in d.do_menu().actions() if a.text() == "Сжать").trigger()
+check(len(w.compress.drop_files or []) == 32, "ничего не выбрано — уходит всё принятое")
 w.tabs.setCurrentWidget(d)
 
 w.hide()
 phone(["ночь.jpg"], "two").join()
-check(wait(lambda: notes) and len(d.selected()) == 30 and "Файлов: 1" in notes[-1][1], f"из трея — уведомление {notes}")
+check(wait(lambda: notes) and "Файлов: 1" in notes[-1][1], f"из трея — уведомление {notes}")
 w._tray_clicked()
 check(opened == [to], "щелчок по уведомлению открывает папку")
 w._scan_finished(0, 0)
@@ -230,49 +338,115 @@ check(opened == [to] and w.isVisible(), "щелчок по другому уве
 
 w.tray_menu.aboutToShow.emit()
 check(w.act_phone.isChecked(), "в меню трея приём отмечен")
-old = d.rc.token
+check([a.text() for a in d.phones_menu().actions() if a.text()] == ["Подключить ещё телефон", "Отключить: Galaxy S24 Ultra"], "меню телефона")
+d.link()
+check(d.qr.isVisible(), "подключаем второй — код на экране")
+link("aabbccddeeff0011", "Второй")
+check(wait(lambda: d.btn_phones.text() == "Телефонов: 2") and not d.qr.isVisible(), "второй подключился — код ушёл сам")
+menu = d.phones_menu()
+check([a.text() for a in menu.actions() if a.text()][-1] == "Отключить все телефоны", "телефонов два — можно отключить все")
+next(a for a in menu.actions() if a.text() == "Отключить: Второй").trigger()
+check(wait(lambda: [p["name"] for p in settings.load()["phones"]] == ["Galaxy S24 Ultra"]), "отключили один — второй остался")
+link()
+old, key = d.rc.token, d.rc.key
 d.forget()
+check(d.rc.key != key and wait(lambda: not settings.load()["phones"]), "отключили все — ни одного, ключ в коде новый")
 check(d.rc.on and d.rc.token != old and settings.load()["phone_token"] == d.rc.token, "«Отключить все телефоны» — новый код")
-c = http.client.HTTPConnection("127.0.0.1", d.rc.port)
-c.request("GET", f"/{old}/info")
+c = tls()
+c.request("GET", "/app/info", headers=linked)
 check(c.getresponse().status == 404, "старый телефон больше не подключён")
+link()
+wait(lambda: d.btn_phones.isVisible())
 
-d._show(0)
+d.link()
 address[0] = "127.0.0.2"
 d._check_net()
 check(d.rc.on and d.rc.ip == "127.0.0.2" and "127.0.0.2" in d.address.text(), "адрес сменился — приём переехал, код новый")
 address[0] = ""
 d._check_net()
 pump()
-check(not d.rc.on and "Нет домашней сети" in d.how_title.text(), "нет сети — сказано на вкладке")
+check(not d.rc.on and "Нет домашней сети" in d.step_text.text() + d.off_text.text(), "нет сети — сказано на вкладке")
 address[0] = "127.0.0.1"
 d._check_net()
 check(d.rc.on, "сеть вернулась — приём включился сам")
 
-d.folder.setText("просто слово")
-d._folder_edited()
-check(d.rc.folder == to and "целиком" in answers[-1], "неполный путь не принимается")
+d.sort.click()
+put("док.pdf", b"1", "sort", 1)
+check(os.path.exists(os.path.join(to, "Документы", "док.pdf")) and settings.load()["phone_sort"], "«Раскладывать» — документ в «Документах»")
+d.sort.click()
+wait(lambda: not d.busy)
+d.browser.click()
+check(d.rc.browser and settings.load()["phone_browser"], "приём со страницы — только по галочке")
+d.browser.click()
 other = os.path.join(root, "другая")
-d.folder.setText(other)
-d._folder_edited()
+d.set_folder(other)
 phone(["n.jpg"], "three").join()
 check(os.listdir(other) == ["n.jpg"] and settings.load()["phone_folder"] == other, "новая папка — следующий файл уже там")
 wait(lambda: not d.busy)
-d._fill_recent()
-check([a.text() for a in d.recent_menu.actions()][:2] == [other, to], "«Недавние»: нынешняя и прежняя папка")
-c = http.client.HTTPConnection("127.0.0.1", d.rc.port)
-c.request("POST", f"/{d.rc.token}/dest", '{"id": "%s"}' % phonecore.folder_id(to))
-check(c.getresponse().status == 200 and wait(lambda: d.folder.text() == to), "папку сменили на телефоне — видно и здесь")
+check([a.text() for a in d.folder_menu().actions()][:2] == [other, to], "«Недавние»: нынешняя и прежняя папка")
+c = tls()
+c.request("POST", "/app/dest", '{"id": "%s"}' % phonecore.folder_id(to), linked)
+check(c.getresponse().status == 200 and wait(lambda: d.folder_btn.toolTip().endswith(to)), "папку сменили на телефоне — видно и здесь")
 check(settings.load()["phone_folder"] == to and settings.load()["phone_folders"][:2] == [to, other], "и запомнилось")
-d.recent_menu.actions()[0].trigger()
-check(d.rc.folder == other == d.folder.text(), "папка из «Недавних» — одним щелчком")
+next(a for a in d.folder_menu().actions() if a.text() == other).trigger()
+check(d.rc.folder == other and d.folder_btn.toolTip().endswith(other) and d.folder_btn.text().endswith("другая"), "папка из «Недавних» — одним щелчком")
+
+give = []
+for name in ("отчёт.pdf", "песня.mp3"):
+    give.append(os.path.join(root, name))
+    with open(give[-1], "wb") as f:
+        f.write(os.urandom(50_000))
+phone_page.QFileDialog.getOpenFileNames = staticmethod(lambda *a, **k: (give, ""))
+check(d.btn_send.isEnabled() and not d.btn_unsend.isVisible(), "отправлять ещё нечего — «Ждут телефон» не видно")
+d.btn_send.click()
+check(d.btn_unsend.isVisible() and "2" in d.btn_unsend.text(), "два файла ждут телефон")
+check(d.bar.kind == "wait" and d.bar.value() == 0, "и кольцо не говорит «готово»")
+
+
+def fetch(key):
+    c = tls()
+    c.request("GET", f"/app/out/{key}", headers=linked)
+    body = c.getresponse().read()
+    c.request("POST", "/app/taken", '{"id": "%s"}' % key, linked)
+    c.getresponse().read()
+    c.close()
+    return body
+
+
+keys = [x[0] for x in d.rc.out()]
+check(fetch(keys[0]) == open(give[0], "rb").read(), "телефон забрал файл байт в байт")
+check(wait(lambda: "1" in d.btn_unsend.text()), "остался один")
+w.resize(w.minimumSize())
+pump()
+check(not problems(), f"окно минимального размера, файлы ждут телефон {problems()}")
+shot("phone_5_out.png")
+fetch(keys[1])
+check(wait(lambda: not d.btn_unsend.isVisible()) and "забрал" in d.step_text.text(), "забрал всё — строка ушла")
+check(d.bar.kind == "done", "и кольцо с галочкой")
+d.btn_send.click()
+d.btn_unsend.click()
+check(not d.rc.out() and not d.btn_unsend.isVisible() and all(os.path.exists(p) for p in give), "«Отменить»: не ждут, файлы на месте")
+d.btn_send.click()
+wait(lambda: not d.busy)
+d.forget()
+check(not d.rc.out(), "отключили телефоны — новый чужих файлов не увидит")
 
 w.resize(w.minimumSize())
-for i in (0, 1):
-    d._show(i)
-    pump()
-    check(not problems(), f"окно минимального размера, вид {i} {problems()}")
+d.linking = False
+d._show()
+pump()
+check(not problems() and not grid_problems(), f"окно минимального размера, принятое {problems()} {grid_problems()}")
 shot("phone_4_min.png")
+d.link()
+pump()
+check(d.qr.isVisible() and not problems(), f"окно минимального размера, код {problems()}")
+shot("phone_4_min_qr.png")
+d.link()
+start = time.perf_counter()
+d.new = [(os.path.join(to, "IMG_000.jpg"), 1, 0)] * 2000
+d._flush()
+pump(0.05)
+check(time.perf_counter() - start < 1.5 and d.grid.count() > 2000, f"2000 файлов сразу — {time.perf_counter() - start:.2f} с")
 start = time.perf_counter()
 phone_page.phonecore.gateways()
 check(time.perf_counter() - start < 0.05, "проверка сети не тормозит окно")

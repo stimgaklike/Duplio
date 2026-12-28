@@ -6,6 +6,7 @@
 
 import json
 import os
+import re
 
 DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "Duplio")
 PATH = os.path.join(DIR, "settings.json")
@@ -18,6 +19,8 @@ DEFAULTS = {
     "kinds": ["photo", "video"],
     "keep_rule": "oldest",
     "last_folder": "",
+    "dup_view": "big",           # «Дубликаты»: big — крупно, с картинками; rows — строками
+    "dup_recent": [],            # где искали: путь, когда, сколько лишних копий, сколько удалили; свежее — первым
     "close_action": "ask",       # крестик: ask — спросить, tray — свернуть в трей, quit — закрыть программу
     "tray_hint_shown": False,    # подсказку «я в трее» показываем один раз
     "lang": "auto",              # auto / ru / en
@@ -26,6 +29,9 @@ DEFAULTS = {
     "compress_mode": "lossless",  # lossless — строго без потерь, visual — без видимых потерь
     "compress_kinds": ["photo", "video"],
     "compress_folder": "",
+    "compress_recent": [],       # недавние папки вкладок: путь, когда, сколько файлов и байт, сделано ли; свежая первой
+    "convert_recent": [],
+    "meta_recent": [],
     "meta_folder": "",
     "meta_preset": "all",        # all — всё, place — только место, custom — свой набор галочками
     "meta_groups": ["place", "camera", "time", "author", "thumb", "other"],
@@ -41,7 +47,10 @@ DEFAULTS = {
     "phone_on": False,           # «С телефона»: приём включён (остаётся включённым и после перезапуска)
     "phone_folder": "",          # пусто — «С телефона» на рабочем столе
     "phone_folders": [],         # недавние папки, свежая первой: их телефон предлагает на выбор
-    "phone_token": "",           # код в адресе; телефон его помнит, новый — «Отключить телефоны»
+    "phone_token": "",           # код страницы установки в адресе
+    "phones": [],                # подключённые телефоны: номер, имя, ключ; связаны, пока их не отключат
+    "phone_sort": False,         # раскладывать принятое: «Фото», «Видео», «Документы»…
+    "phone_browser": False,      # принимать и со страницы в браузере — без шифрования
     "convert_folder": "",
     "convert_preset": "groups",  # groups — «Подобрать для каждого», иначе ключ convcore.PRESETS
     "convert_custom": {},        # «Свой»: convcore.Target.as_dict(); неверное внутри чинит Target.from_dict
@@ -68,6 +77,7 @@ ALLOWED = {
     "load": {"gentle", "normal", "fast"},
     "theme": {"system", "light", "dark"},
     "keep_rule": {"oldest", "newest", "shortest"},
+    "dup_view": {"big", "rows"},
     "lang": {"auto", "ru", "en"},
     "close_action": {"ask", "tray", "quit"},
     "compress_mode": {"lossless", "visual"},
@@ -92,7 +102,8 @@ def sanitize(data):
         data["kinds"] = list(DEFAULTS["kinds"])
     if not isinstance(data.get("convert_custom"), dict):
         data["convert_custom"] = {}
-    for key in ("tray_hint_shown", "check_updates", "dl_agreed", "dl_allowed", "convert_beside", "phone_on"):
+    for key in ("tray_hint_shown", "check_updates", "dl_agreed", "dl_allowed", "convert_beside", "phone_on",
+                "phone_sort", "phone_browser"):
         if not isinstance(data.get(key), bool):
             data[key] = DEFAULTS[key]
     ck = data.get("compress_kinds")
@@ -105,9 +116,20 @@ def sanitize(data):
                 "phone_folder", "phone_token"):
         if not isinstance(data.get(key), str):
             data[key] = ""
+    dr = data.get("dup_recent")
+    data["dup_recent"] = [r for r in dr if isinstance(r, dict) and isinstance(r.get("path"), str) and
+                          all(type(r.get(k)) is int for k in ("when", "extra", "gone"))][:5] if isinstance(dr, list) else []
+    for key in ("compress_recent", "convert_recent", "meta_recent"):
+        rows = data.get(key)
+        data[key] = [r for r in rows if isinstance(r, dict) and isinstance(r.get("path"), str) and
+                     all(type(r.get(k)) is int for k in ("when", "n", "size", "done"))][:5] if isinstance(rows, list) else []
     pf = data.get("phone_folders")
     if not isinstance(pf, list) or not all(isinstance(p, str) for p in pf):
         data["phone_folders"] = []
+    ph = data.get("phones")
+    data["phones"] = [p for p in ph if isinstance(p, dict) and isinstance(p.get("name"), str) and
+                      re.fullmatch(r"[0-9a-f]{16}", str(p.get("id"))) and
+                      re.fullmatch(r"[0-9a-f]{64}", str(p.get("secret")))] if isinstance(ph, list) else []
     for key in ("last_update_check", "dl_checked"):
         if not isinstance(data.get(key), (int, float)) or isinstance(data.get(key), bool):
             data[key] = 0

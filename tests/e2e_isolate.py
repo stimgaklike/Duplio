@@ -12,9 +12,31 @@ import tempfile
 import compcore
 import convcore
 import dlcore
+import gallerycore
 import metacore
 
-REAL = {m: m.WORK for m in (compcore, convcore, metacore, dlcore)}
+REAL = {m: m.WORK for m in (compcore, convcore, metacore, dlcore, gallerycore)}
 for _mod in REAL:
     _mod.WORK = tempfile.mkdtemp(prefix=f"dup_e2e_{_mod.__name__}_")
     atexit.register(shutil.rmtree, _mod.WORK, True)
+
+
+def start_problems(page):
+    """Начало вкладки: всё по центру, влезает, картинка есть, если хватает высоты."""
+    from PySide6.QtWidgets import QPushButton
+    s, bad = page.start_page, []
+    if not s.isVisible():
+        return ["начала не видно"]
+    if s.minimumSizeHint().height() > s.height():
+        bad.append(f"просит {s.minimumSizeHint().height()} из {s.height()}")
+    mid = s.width() / 2
+    a, b = s.btn_folder, s.btn_files
+    x0, x1 = a.mapTo(s, a.rect().topLeft()).x(), b.mapTo(s, b.rect().topRight()).x()
+    if abs((x0 + x1) / 2 - mid) > 2 or a.height() != b.height():
+        bad.append(f"кнопки не по центру: {(x0 + x1) / 2:.0f}, середина {mid:.0f}, высота {a.height()} и {b.height()}")
+    if s.art.isVisible() != (s.height() >= 640):
+        bad.append("картинка")
+    for w_ in s.findChildren(QPushButton):
+        if w_.isVisible() and (w_.width() < w_.sizeHint().width() or w_.height() < w_.sizeHint().height()):
+            bad.append(f"сжата «{w_.text()}»")
+    return bad

@@ -6,8 +6,8 @@ import threading
 import time
 
 from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QImageReader, QKeySequence, QPainter, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QDialog, QFileDialog, QFrame, QGridLayout,
+from PySide6.QtGui import QColor, QFont, QImage, QImageReader, QKeySequence, QPainter, QPainterPath, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QDialog, QFileDialog, QFrame,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QProgressBar, QPushButton,
                                QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
@@ -15,10 +15,13 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QDialog, QFileDi
 import compcore
 import dupcore
 import i18n
+import start_page
 import ui_util as U
-from dups_page import LOAD_NAMES, RowTint, StepClock, _problems_text
+from dups_page import RowTint, StepClock, _problems_text
+from glyphs import GlyphButton
 from i18n import num, plural, tr
 from logs import log
+from thumbs import TreePics
 
 MODE_TEXT = {
     "lossless": ("Строго без потерь",
@@ -29,6 +32,7 @@ MODE_TEXT = {
                "проверяется числом. Экономия: обычно 30–70 %."),
 }
 FILE_ROLE = Qt.UserRole
+PIC = 40                    # картинка в строке списка
 COLS = 7
 
 
@@ -63,13 +67,22 @@ class WrapLabel(QLabel):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        need = self.heightForWidth(self.width())
-        if need > 0 and need != self.minimumHeight():
-            self.setMinimumHeight(need)
+        self._fit()
 
     def setText(self, text):
         super().setText(text)
-        self.setMinimumHeight(max(0, self.heightForWidth(self.width())) if self.width() > 0 else 0)
+        self._fit()
+
+    def _fit(self):
+        # Нужную высоту QLabel считает не меньше уже заданной — сначала снимаем её, иначе надпись только растёт.
+        was = self.minimumHeight()
+        self.blockSignals(True)
+        self.setMinimumHeight(0)
+        need = max(0, self.heightForWidth(self.width())) if self.width() > 0 else 0
+        self.setMinimumHeight(need)
+        self.blockSignals(False)
+        if need != was:
+            self.updateGeometry()
 
 
 def check_text(job):
@@ -161,12 +174,15 @@ class Previews(QObject):
         self.cache.clear()
 
 
-def _badge(p, text, colors, x=8, y=8):
+def _badge(p, text, colors, x=8, y=8, right=None):
+    """Подпись на картинке; right — прижать к этому правому краю."""
     f = QFont(p.font())
     f.setBold(True)
     p.setFont(f)
     fm = p.fontMetrics()
     w, h = fm.horizontalAdvance(text) + 14, fm.height() + 6
+    if right is not None:
+        x = right - w
     p.setPen(Qt.NoPen)
     p.setBrush(QColor(colors["surface"]))
     p.drawRoundedRect(QRectF(x, y, w, h), 6, 6)
@@ -206,6 +222,102 @@ class Picture(QWidget):
             p.drawText(r, Qt.AlignCenter, self.text)
         if self.caption:
             _badge(p, self.caption, self.colors)
+
+
+class Half:
+    """Одна из двух картинок Slide: сама картинка или слова вместо неё."""
+
+    def __init__(self, slide):
+        self.slide, self.img, self.text = slide, None, ""
+
+    def set_image(self, img, text=""):
+        self.img = img if img is not None and not img.isNull() else None
+        self.text = text
+        self.slide.fit()
+        self.slide.update()
+
+
+class Slide(QWidget):
+    """«Было» и «стало» одной картинкой: слева от черты — оригинал, справа — новый файл. Черту двигают мышью."""
+
+    opened = Signal()
+
+    def __init__(self, colors):
+        super().__init__()
+        self.colors, self.part = colors, .5
+        self.old, self.new = Half(self), Half(self)
+        self.setMinimumSize(280, 150)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setCursor(Qt.SplitHCursor)
+        self.setToolTip(tr("Двигай черту мышкой. Двойной щелчок — сравнить крупно"))
+
+    def fit(self):
+        """Не выше самой картинки при этой ширине — иначе под широким кадром пустота до подписи."""
+        img = self.old.img or self.new.img
+        most = 16777215 if img is None else max(self.minimumHeight(), round(self.width() * img.height() / img.width()))
+        if most != self.maximumHeight():
+            self.setMaximumHeight(most)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.fit()
+
+    def target(self):
+        """Где на виджете лежит картинка."""
+        img = self.old.img or self.new.img
+        if img is None:
+            return QRectF(self.rect())
+        s = img.size().scaled(self.size(), Qt.KeepAspectRatio)
+        return QRectF((self.width() - s.width()) / 2, 0, s.width(), s.height())
+
+    def line(self):
+        r = self.target()
+        return r.left() + r.width() * self.part
+
+    def _move(self, x):
+        r = self.target()
+        self.part = min(1.0, max(0.0, (x - r.left()) / max(1, r.width())))
+        self.update()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._move(e.position().x())
+
+    def mouseMoveEvent(self, e):
+        if e.buttons() & Qt.LeftButton:
+            self._move(e.position().x())
+
+    def mouseDoubleClickEvent(self, _e):
+        self.opened.emit()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.SmoothPixmapTransform | QPainter.Antialiasing)
+        r, x = self.target(), self.line()
+        shape = QPainterPath()
+        shape.addRoundedRect(r, 8, 8)
+        p.setClipPath(shape)
+        p.fillRect(r, QColor(self.colors["surface2"]))
+        for half, side in ((self.old, QRectF(r.left(), r.top(), x - r.left(), r.height())),
+                           (self.new, QRectF(x, r.top(), r.right() - x, r.height()))):
+            if side.width() < 1:
+                continue
+            p.save()
+            p.setClipRect(side, Qt.IntersectClip)
+            if half.img is not None:
+                p.drawImage(r, half.img)
+            else:
+                p.setPen(QColor(self.colors["muted"]))
+                p.drawText(side, Qt.AlignCenter | Qt.TextWordWrap, half.text)
+            p.restore()
+        p.fillRect(QRectF(x - 1, r.top(), 2, r.height()), QColor("#ffffff"))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#ffffff"))
+        p.drawEllipse(QRectF(x - 7, r.center().y() - 7, 14, 14))
+        if x - r.left() > 70:
+            _badge(p, tr("Было"), self.colors, r.left() + 8, r.top() + 8)
+        if r.right() - x > 76:
+            _badge(p, tr("Стало"), self.colors, 0, r.top() + 8, right=r.right() - 8)
 
 
 # ---------------------------------------------------------------- сравнение крупно
@@ -416,28 +528,34 @@ class Bridge(QObject):
 
 
 class CompressPage(QWidget):
+    outcome = ""                      # чем кончилась последняя работа: ok, warn (не всё вышло), fail; "" — нечего сказать
     title_changed = Signal(str)
     finished = Signal(int, object)            # готово к замене файлов, освободится байт — для уведомления из трея
     go_settings = Signal()
     settings_changed = Signal()
 
     FOLDER_KEY = "compress_folder"          # папка в настройках
+    RECENT_KEY = "compress_recent"          # и недавние
+    ART = "compress"                        # картинка в начале вкладки
     WHAT = "Сжатие"                         # для журнала
 
     def texts(self):
         """Тексты вкладки, которые у «Конвертации» свои (ConvertPage.texts)."""
         return {
             "title": tr("Сжатие фото и видео"),
-            "start": tr("Подготовить сжатые копии"),
-            "idle": tr("Выбери папку и режим и нажми «Подготовить сжатые копии»."),
+            "ask": tr("Что сжать?"),
+            "about": tr("Фото и видео станут легче, а на глаз разницы не будет"),
+            "start": tr("Подготовить"),
+            "idle": tr("Выбери папку и нажми «Подготовить»"),
             "empty": EMPTY_TEXT(),
             "preparing": tr("Готовлю… Сжатые копии появятся здесь сразу, по одной."),
             "step": lambda done, total: tr("Готовлю сжатые копии · {done} из {total}", done=done, total=total),
             "window": lambda pct: tr("{app} — сжатие, {pct}%", app=U.APP_TITLE, pct=pct),
-            "nothing": lambda t: tr("Готово за {t}. Сжимать нечего.", t=t),
+            "nothing": lambda t: tr("Сжимать нечего"),
             "nothing_why": tr("Ни один файл не уменьшился заметно — они уже сжаты хорошо."),
             "none_found": tr("Подходящих фото и видео в папке нет."),
-            "other_type": lambda n: tr(" Перетащенных файлов другого типа: {n} — программа их не сжимает.", n=n),
+            "pick": tr("Какие файлы сжать"),
+            "other_type": lambda n: tr(" Файлов другого типа: {n} — программа их не сжимает.", n=n),
             "skipped": lambda n: tr("Не сжаты: {n}", n=n),
             "columns": [tr("Заменить"), tr("Файл"), tr("Было"), tr("Стало"), tr("Меньше на"), tr("Проверка"),
                         tr("Где лежит")],
@@ -477,135 +595,135 @@ class CompressPage(QWidget):
         self.ticker = QTimer(self, interval=1000)
         self.ticker.timeout.connect(self._tick)
         self._build()
-        self.set_load_text()
         self._set_busy(False)
 
     # ---------- раскладка
 
     def _build(self):
-        root = QVBoxLayout(self)
-        root.setContentsMargins(28, 20, 28, 20)
-        root.setSpacing(16)
-        root.addWidget(U.label(self.T["title"], "title"))
-
-        card, cl = U.card()
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(10)
-        grid.setColumnMinimumWidth(0, 96)
-        grid.addWidget(U.label(tr("Папка"), "strong"), 0, 0)
+        self.setProperty("roomy", True)                  # шрифт крупнее
+        root = start_page.wrap(self)
+        top = QHBoxLayout()
+        top.setSpacing(8)
         self.folder = QLineEdit(self.cfg.get(self.FOLDER_KEY) or self.cfg.get("last_folder", ""))
         self.folder.setPlaceholderText(tr("Например, E:\\ или C:\\Users\\Имя\\Pictures"))
         self.folder.returnPressed.connect(self.start)
         self.folder.setAcceptDrops(False)        # файлы бросают на окно целиком — поле их не перехватывает
         self.folder.textEdited.connect(lambda _t: self.use_files(None))
-        frow = QHBoxLayout()
-        frow.setSpacing(8)
-        frow.addWidget(self.folder, 1)
+        top.addWidget(self.folder, 1)
         self.files_note = U.label("", "strong")
-        frow.addWidget(self.files_note, 1)
+        top.addWidget(self.files_note, 1)
         self.files_reset = QPushButton(tr("Сбросить"), objectName="link")
-        self.files_reset.setToolTip(tr("Снова сжимать папку из поля"))
+        self.files_reset.setToolTip(tr("Снова взять папку из поля"))
         self.files_reset.clicked.connect(lambda: self.use_files(None))
-        frow.addWidget(self.files_reset)
-        choose = QPushButton(tr("Выбрать…"))
+        top.addWidget(self.files_reset)
+        self.btn_recent = start_page.recent_button(self)
+        top.addWidget(self.btn_recent)
+        choose = GlyphButton(self.colors, "folder", tr("Папка…"))
         choose.clicked.connect(self.choose)
-        frow.addWidget(choose)
-        grid.addLayout(frow, 0, 1)
-        self._build_options(grid)
-        cl.addLayout(grid)
-        self._build_rest(root, card, cl)
+        top.addWidget(choose)
+        self.btn_files = QPushButton(tr("Файлы…"))
+        self.btn_files.clicked.connect(self.choose_files)
+        top.addWidget(self.btn_files)
+        root.addLayout(top)
+        self._build_options(top, root)
+        self.btn_stop = QPushButton(tr("Остановить"))
+        self.btn_stop.clicked.connect(self.stop)
+        top.addWidget(self.btn_stop)
+        self.btn_start = QPushButton(self.T["start"], objectName="accent")
+        self.btn_start.clicked.connect(self.start)
+        top.addWidget(self.btn_start)
+        self._build_rest(root)
+        self.start_page = start_page.StartPage(self, self.ART, self.T["ask"], self.T["about"], self.start_options())
+        self.pages.insertWidget(0, self.start_page)
+        self.pages.setCurrentIndex(0)
 
-    def _build_options(self, grid):
-        """Строки карточки под «Папкой»: у «Сжатия» — режим и что сжимать."""
-        grid.addWidget(U.label(tr("Режим"), "strong"), 1, 0)
-        modes = QHBoxLayout()
-        modes.setSpacing(8)
-        self.mode_group = QButtonGroup(self)
-        self.mode_btns = {}
-        for key, (title, _text) in MODE_TEXT.items():
-            b = QPushButton(tr(title), objectName="chip", checkable=True)
-            self.mode_group.addButton(b)
-            b.toggled.connect(lambda on, k=key: on and self._mode_picked(k))
-            modes.addWidget(b)
-            self.mode_btns[key] = b
-        modes.addStretch()
-        grid.addLayout(modes, 1, 1)
-        self.mode_text = WrapLabel("", "muted")
-        grid.addWidget(self.mode_text, 2, 1)
+    def start_options(self):
+        """Чьи списки повторить в начале вкладки."""
+        return self.kinds_btn, self.mode_btn
 
-        grid.addWidget(U.label(tr("Что сжимать"), "strong"), 3, 0)
-        chips = QHBoxLayout()
-        chips.setSpacing(8)
+    def show_work(self):
+        """Папку или файлы выбрали — к списку; сама работа — по кнопке."""
+        self.pages.setCurrentIndex(1)
+
+    def recent_text(self, r):
+        if not r["n"]:
+            return tr("сжимать нечего")
+        size = dupcore.human_size(r["size"])
+        return tr("освобождено {size}", size=size) if r["done"] else tr("можно освободить {size}", size=size)
+
+    def _build_options(self, top, root):
+        """Списки в верхней строке и пояснения под ней: у «Сжатия» — что сжимать и как."""
+        self.kinds_popup = U.Popup(self, self.colors)
         self.chips = {}
         for key, name in compcore.KINDS.items():
-            b = QPushButton(tr(name), objectName="chip", checkable=True)
+            b = U.PopupRow(tr(name))
             b.setChecked(key in self.cfg.get("compress_kinds", ["photo", "video"]))
             b.toggled.connect(self._kinds_changed)
-            chips.addWidget(b)
+            self.kinds_popup.lay.addWidget(b)
             self.chips[key] = b
-        chips.addSpacing(8)
-        self.kinds_note = U.label("", "muted")
-        chips.addWidget(self.kinds_note, 1)
-        grid.addLayout(chips, 3, 1)
+        self.kinds_note = WrapLabel("", "muted")
+        self.kinds_note.setFixedWidth(300)
+        self.kinds_note.setContentsMargins(10, 4, 10, 8)
+        self.kinds_popup.lay.addWidget(self.kinds_note)
+        self.kinds_btn = GlyphButton(self.colors, "chevron", " ", right=True)
+        self.kinds_btn.setToolTip(tr("Что сжимать"))
+        self.kinds_btn.popup = self.kinds_popup
+        self.kinds_btn.clicked.connect(lambda: self.kinds_popup.toggle_at(self.kinds_btn))
+        top.addWidget(self.kinds_btn)
+        self.mode_text = WrapLabel("", "muted")
+        self._ready_options = False
+        self.mode_btn, self.mode_btns = U.choice(self, self.colors, [(k, tr(v[0])) for k, v in MODE_TEXT.items()],
+                                                 lambda k: self._ready_options and self._mode_picked(k), tr("Режим"))
+        top.addWidget(self.mode_btn)
+        root.addWidget(self.mode_text)
         self.hint = WrapLabel("", "warn")
-        grid.addWidget(self.hint, 4, 1)
+        root.addWidget(self.hint)
 
-    def _build_action_extra(self, act):
-        """Что поставить в строку кнопок слева от «Нагрузки» (у «Конвертации» — «Оставить оригиналы»)."""
+    def _build_action_extra(self, bottom):
+        """Что поставить в нижнюю строку слева (у «Конвертации» — «Оставить оригиналы»)."""
 
     def _finish_build(self):
         mode = self.cfg.get("compress_mode", "lossless")
+        self._ready_options = True
         self.mode_btns[mode if mode in MODE_TEXT else "lossless"].setChecked(True)
-        self._mode_picked(self.mode())
 
-    def _build_rest(self, root, card, cl):
-        act = QHBoxLayout()
-        act.setSpacing(8)
-        self._build_action_extra(act)
-        self.load_text = U.label("", "muted")
-        act.addWidget(self.load_text)
-        change = QPushButton(tr("Изменить"), objectName="link")
-        change.clicked.connect(self.go_settings.emit)
-        act.addWidget(change)
-        act.addStretch()
-        self.btn_stop = QPushButton(tr("Остановить"))
-        self.btn_stop.clicked.connect(self.stop)
-        act.addWidget(self.btn_stop)
-        self.btn_start = QPushButton(self.T["start"], objectName="accent")
-        self.btn_start.clicked.connect(self.start)
-        act.addWidget(self.btn_start)
-        cl.addLayout(act)
-        root.addWidget(card)
-
-        prog = QVBoxLayout()
-        prog.setSpacing(6)
+    def _build_rest(self, root):
         top = QHBoxLayout()
+        top.setSpacing(8)
         self.step_row = top                      # «Конвертация» ставит сюда ссылку «Показать группы»
-        self.step_text = U.label(self.T["idle"], "strong")
+        self.step_text = U.label(self.T["idle"], "h2")
         top.addWidget(self.step_text)
-        top.addStretch()
         self.elapsed = U.label("", "muted")
         top.addWidget(self.elapsed)
-        prog.addLayout(top)
+        top.addStretch()
+        self.btn_skipped = QPushButton(objectName="link")
+        self.btn_skipped.clicked.connect(self.show_skipped)
+        self.btn_skipped.hide()
+        top.addWidget(self.btn_skipped)
+        self.btn_errors = QPushButton(objectName="link")
+        self.btn_errors.clicked.connect(self.show_errors)
+        self.btn_errors.hide()
+        top.addWidget(self.btn_errors)
+        self.btn_mark_all = QPushButton(tr("Отметить все"))
+        self.btn_mark_all.clicked.connect(lambda: self._mark_all(True))
+        top.addWidget(self.btn_mark_all)
+        self.btn_unmark = QPushButton(tr("Снять отметки"))
+        self.btn_unmark.clicked.connect(lambda: self._mark_all(False))
+        top.addWidget(self.btn_unmark)
+        root.addLayout(top)
         self.bar = QProgressBar(textVisible=False, maximum=1000)
-        prog.addWidget(self.bar)
+        root.addWidget(self.bar)
         self.status = WrapLabel("", "muted")
-        prog.addWidget(self.status)
-        self.summary = U.label("", "strong")
-        prog.addWidget(self.summary)
-        root.addLayout(prog)
+        root.addWidget(self.status)
 
         split = QSplitter(Qt.Horizontal)
         split.setChildrenCollapsible(False)
-        split.setHandleWidth(16)          # зазор между списком и сравнением (ширину ручки стиль не задаёт)
+        split.setHandleWidth(28)          # зазор между списком и сравнением (ширину ручки стиль не задаёт)
         self.stack = QStackedWidget()
         self.empty = U.label(self.T["empty"], "empty")
         self.empty.setAlignment(Qt.AlignCenter)
         self.empty.setWordWrap(True)
-        empty_box, eb = U.card()
-        eb.addWidget(self.empty)
-        self.stack.addWidget(empty_box)
+        self.stack.addWidget(self.empty)
         self.tree = QTreeWidget()
         self.tree.setColumnCount(COLS)
         self.tree.setHeaderLabels(self.T["columns"])
@@ -627,9 +745,15 @@ class CompressPage(QWidget):
         self.tree.itemDoubleClicked.connect(lambda it, col: col and self.compare_big())
         QShortcut(QKeySequence(Qt.Key_Space), self.tree, activated=self.compare_big)
         self.stack.addWidget(self.tree)
+        self.row_pics = TreePics(self.tree, PIC, 1, lambda it: it.data(1, FILE_ROLE).path, lambda path: self.items.get(path))
         split.addWidget(self.stack)
 
-        cmp_card, cmp = U.card(margins=(16, 14, 16, 14), spacing=10)
+        cmp_card = QWidget()
+        cmp = QVBoxLayout(cmp_card)
+        cmp.setContentsMargins(0, 0, 0, 0)
+        cmp.setSpacing(10)
+        self.side = cmp_card
+        self.stack.currentChanged.connect(lambda i: self.side.setVisible(i != 0))      # сравнивать нечего — не показываем
         ctop = QHBoxLayout()
         self.cmp_title = U.label(tr("Было → стало"), "h2")
         ctop.addWidget(self.cmp_title)
@@ -651,15 +775,10 @@ class CompressPage(QWidget):
         cmp.addWidget(self.cmp_scroll, 1)
         # пока файл не выбран, прокрутка скрыта — пустое место уходит вниз, а не раздвигает заголовок и пояснение
         cmp.addStretch()
-        self.pics = QWidget()
-        pics = QHBoxLayout(self.pics)
-        pics.setContentsMargins(0, 0, 0, 0)
-        pics.setSpacing(10)
-        self.pic_old = Picture(tr("Было"), self.colors)
-        self.pic_new = Picture(tr("Стало"), self.colors)
-        pics.addWidget(self.pic_old)
-        pics.addWidget(self.pic_new)
-        inner.addWidget(self.pics, 1)
+        self.slide = Slide(self.colors)
+        self.slide.opened.connect(self.compare_big)
+        self.pic_old, self.pic_new = self.slide.old, self.slide.new
+        inner.addWidget(self.slide, 100)
         self.cmp_sizes = WrapLabel("", "strong")
         inner.addWidget(self.cmp_sizes)
         self.cmp_how = WrapLabel("", "muted")
@@ -680,6 +799,7 @@ class CompressPage(QWidget):
         crow.addWidget(self.btn_open)
         crow.addStretch()
         inner.addWidget(self.cmp_buttons)
+        inner.addStretch(1)
         cmp_card.setMinimumWidth(330)
         split.addWidget(cmp_card)
         split.setStretchFactor(0, 3)
@@ -689,34 +809,19 @@ class CompressPage(QWidget):
         root.addWidget(split, 1)
 
         bottom = QHBoxLayout()
-        bottom.setSpacing(10)
-        self.btn_mark_all = QPushButton(tr("Отметить все"))
-        self.btn_mark_all.clicked.connect(lambda: self._mark_all(True))
-        bottom.addWidget(self.btn_mark_all)
-        self.btn_unmark = QPushButton(tr("Снять все отметки"))
-        self.btn_unmark.clicked.connect(lambda: self._mark_all(False))
-        bottom.addWidget(self.btn_unmark)
-        self.btn_skipped = QPushButton()
-        self.btn_skipped.clicked.connect(self.show_skipped)
-        self.btn_skipped.hide()
-        bottom.addWidget(self.btn_skipped)
-        self.btn_errors = QPushButton()
-        self.btn_errors.clicked.connect(self.show_errors)
-        self.btn_errors.hide()
-        bottom.addWidget(self.btn_errors)
+        bottom.setSpacing(16)
+        self._build_action_extra(bottom)
+        self.summary = U.label("", "muted")
+        bottom.addWidget(self.summary)
         bottom.addStretch()
-        # Главная кнопка — справа внизу, как у «Дубликатов»; итог отметок — над списком, под полосой хода.
-        self.btn_replace = QPushButton(tr("Заменить оригиналы"), objectName="danger")
+        self.btn_replace = QPushButton(tr("Заменить оригиналы"), objectName="accent")
         self.btn_replace.clicked.connect(self.replace_marked)
         bottom.addWidget(self.btn_replace)
         root.addLayout(bottom)
         self._finish_build()
         self.show_job(None)
         self.use_files(None)
-
-    def set_load_text(self):
-        self.load_text.setText(tr("Нагрузка на компьютер: {name}",
-                                  name=tr(LOAD_NAMES[self.cfg.get("load", "gentle")])))
+        self.side.hide()
 
     # ---------- режим и типы
 
@@ -746,6 +851,10 @@ class CompressPage(QWidget):
         else:
             note = tr("Фото: JPEG и PNG.")
         self.kinds_note.setText(note)
+        names = [tr(name) for key, name in compcore.KINDS.items() if key in kinds]
+        self.kinds_btn.setText(tr("{a} и {b}", a=names[0], b=names[1].lower()) if len(names) == 2 else
+                               names[0] if names else tr("Что сжимать"))
+        self.kinds_btn.updateGeometry()
         self.kinds_note.setToolTip(tr("AV1 Windows 11 показывает сразу, Windows 10 — после бесплатного расширения "
                                       "«AV1 Video Extension» из Microsoft Store.") if "AV1" in note else "")
         hint = tr("Отметь, что сжимать.") if not kinds else ""
@@ -764,42 +873,49 @@ class CompressPage(QWidget):
         if d:
             self.use_folder(d)
 
+    def choose_files(self):
+        """Не папка, а отдельные файлы — один или несколько."""
+        at = os.path.dirname(self.drop_files[0]) if self.drop_files else self.folder.text()
+        paths = U.pick_files(self, self.T["pick"], at, self.file_exts())
+        if paths:
+            self.use_files(paths)
+
+    def file_exts(self):
+        """Что показывать в окне выбора файлов."""
+        return compcore.wanted_ext({"photo", "video"})
+
     def use_folder(self, path):
         self.use_files(None)
         self.folder.setText(os.path.normpath(path))
+        self.show_work()
         self.btn_start.setFocus()             # подготовка — по кнопке, не сама
 
     def use_files(self, paths):
-        """Сжать именно перетащенные файлы и папки (None — снова папку из поля)."""
+        """Сжать именно эти файлы и папки: выбранные или перетащенные (None — снова папку из поля)."""
         self.drop_files = [os.path.normpath(p) for p in paths] if paths else None
         on = self.drop_files is not None
         self.folder.setVisible(not on)
         self.files_note.setVisible(on)
         self.files_reset.setVisible(on)
         if on:
-            dirs = sum(os.path.isdir(p) for p in self.drop_files)
-            files = len(self.drop_files) - dirs
-            parts = []
-            if files:
-                parts.append(f"{num(files)} {plural(files, 'файл|файла|файлов', 'file|files')}")
-            if dirs:
-                parts.append(f"{num(dirs)} {plural(dirs, 'папка|папки|папок', 'folder|folders')}")
-            self.files_note.setText(tr("Перетащено: {what}", what=", ".join(parts)))
+            self.files_note.setText(U.picked_text(self.drop_files))
             self.files_note.setToolTip("\n".join(self.drop_files[:30]))
+            self.show_work()
             self.btn_start.setFocus()
 
     def start(self):
         if self.busy:
             return
+        self.show_work()
         if self.drop_files:
             root = [p for p in self.drop_files if os.path.exists(p)]
             if not root:
-                U.warn(self, tr("Перетащенных файлов больше нет на месте."))
+                U.warn(self, tr("Этих файлов больше нет на месте."))
                 return
         else:
             root = self.folder.text().strip().strip('"')
             if not root or not os.path.isdir(root):
-                U.warn(self, tr("Такой папки нет. Нажми «Выбрать…» и укажи папку."))
+                U.warn(self, tr("Такой папки нет. Нажми «Папка…» и укажи папку."))
                 return
         problem = self._not_ready()
         if problem:
@@ -925,12 +1041,14 @@ class CompressPage(QWidget):
             finally:
                 self._updating = False
             self.stack.setCurrentIndex(1)
+            self.row_pics.timer.start()
             if self.tree.currentItem() is None:          # первая готовая копия — сразу в сравнение
                 self.tree.setCurrentItem(rows[0])
         self._update_summary()
 
     def _failed(self, text):
         self._set_busy(False)
+        self.outcome = "fail"
         self.title_changed.emit(U.APP_TITLE)
         U.warn(self, tr("Подготовка прервалась из-за ошибки:\n{text}", text=text))
 
@@ -942,6 +1060,7 @@ class CompressPage(QWidget):
         self.bar.setRange(0, 1000)
         self.bar.setValue(0 if res.cancelled else 1000)
         self.elapsed.setText("")
+        self.outcome = "warn" if res.no_space or res.errors and not res.cancelled else "" if res.cancelled else "ok"
         saved = sum(j.saved for j in self.ready)
         log.info("%s %s за %s: файлов %d (%s), готово %d, освободится %s, не сделано %d, не прочитано %d",
                  self.WHAT, "остановлено" if res.cancelled else "подготовлено", took, res.files_seen,
@@ -965,23 +1084,31 @@ class CompressPage(QWidget):
             self.empty.setText(self.T["empty"])
         elif not self.ready:
             self.step_text.setText(self.T["nothing"](took))
-            self.status.setText(seen)
+            self.status.setText(tr("Готово за {t}. ", t=took) + seen)
             self.empty.setText(self.T["nothing_why"] if res.files_seen else self.T["none_found"])
         else:
-            self.step_text.setText(tr("Готово за {t}. Проверь «было → стало» и нажми «Заменить».", t=took))
-            self.status.setText(seen)
+            n = len(self.ready)
+            self.step_text.setText(tr("Готово: {n} {files}", n=num(n), files=plural(n, "файл|файла|файлов", "file|files")))
+            self.status.setText(tr("Готово за {t}. ", t=took) + seen)
         if self.skipped:
             self.btn_skipped.setText(self.T["skipped"](num(len(self.skipped))))
             self.btn_skipped.show()
         if res.errors:
             self.btn_errors.setText(tr("Не прочитались: {n}", n=num(len(res.errors))))
             self.btn_errors.show()
+        if self.drop_files is None and not res.cancelled:
+            start_page.remember(self, self.scan_root, len(self.ready), max(0, saved))
         self.finished.emit(len(self.ready), saved)
 
     def _set_busy(self, busy):
         self.busy = busy
+        if busy:
+            self.outcome = ""
         self.btn_start.setEnabled(not busy)
         self.btn_stop.setEnabled(busy)
+        self.btn_start.setVisible(not busy)      # одна главная кнопка: «Подготовить» или «Остановить»
+        self.btn_stop.setVisible(busy)
+        self.bar.setVisible(busy)
         U.why(self.btn_start, tr("Уже работаю — дождись конца или нажми «Остановить».") if busy else "")
         U.why(self.btn_stop, "" if busy else tr("Сейчас ничего не идёт — останавливать нечего."))
         for b in self.mode_btns.values():
@@ -1005,8 +1132,8 @@ class CompressPage(QWidget):
         rel = os.path.relpath(os.path.dirname(path), self.scan_root) if self.scan_root else os.path.dirname(path)
         return tr("(в самой папке)") if rel == "." else rel
 
-    WIDTHS = (84, 180, 80, 80, 86, 104)     # ширины столбцов, последний тянется
-    SPLIT = [700, 520]                      # список | сравнение
+    WIDTHS = (82, 200, 80, 80, 92, 108)     # ширины столбцов, последний тянется
+    SPLIT = [800, 420]                      # список | сравнение
     SAVES = True                # файлы уменьшаются: «освободится …» в ходе, на кнопке, в итогах
     GOOD = 4                    # столбец зелёным — «Меньше на»
     RIGHT = (2, 3, 4)           # числа — по правому краю
@@ -1023,6 +1150,8 @@ class CompressPage(QWidget):
         it.setData(1, FILE_ROLE, j)
         it.setToolTip(1, j.path)
         it.setToolTip(0, self.T["mark_tip"])
+        it.setSizeHint(0, QSize(0, PIC + 12))
+        it.setIcon(1, self.row_pics.blank)
         for col in self.RIGHT:
             it.setTextAlignment(col, Qt.AlignRight | Qt.AlignVCenter)
         it.setForeground(self.GOOD, QColor(self.colors["keep"]))
@@ -1039,6 +1168,7 @@ class CompressPage(QWidget):
             self.tree.clear()
             self.items.clear()
             self.tree.addTopLevelItems([self._make_item(j) for j in self.ready])
+            self.row_pics.reset()
         finally:
             self.tree.blockSignals(False)
             self.tree.setUpdatesEnabled(True)
@@ -1077,6 +1207,8 @@ class CompressPage(QWidget):
         n, saved = len(jobs), sum(j.saved for j in jobs)
         self.btn_replace.setText(self.replace_label(n, saved))
         self.btn_replace.setEnabled(n > 0 and not self.busy)
+        for b in (self.btn_replace, self.btn_mark_all, self.btn_unmark):
+            b.setVisible(bool(self.ready))
         if n and not self.busy:
             U.why(self.btn_replace, "")
         elif self.busy:
@@ -1213,6 +1345,7 @@ class CompressPage(QWidget):
 
     def _replace_with_progress(self, jobs):
         """Замена в фоне, с полосой прогресса: тысячи файлов не вешают окно."""
+        self.row_pics.release()
         from PySide6.QtWidgets import QApplication, QProgressDialog
         dlg = QProgressDialog(self.replacing_text(0, len(jobs)), None, 0, len(jobs), self)
         dlg.setWindowTitle(U.APP_TITLE)
@@ -1253,7 +1386,7 @@ class CompressPage(QWidget):
                        "оригиналы оттуда удалятся НАВСЕГДА, вернуть их будет нельзя.", drives=", ".join(no_bin))
         if problems:
             text += tr("\n\nПропущу:\n") + _problems_text(problems)
-        if not U.ask_yes_no(self, text, yes=tr("Заменить, оригиналы навсегда") if no_bin else tr("Заменить")):
+        if not U.ask_yes_no(self, text, yes=tr("Заменить, оригиналы навсегда") if no_bin else tr("Заменить"), danger=bool(no_bin)):
             return
         # Пока было открыто окно подтверждения, файлы могли измениться — replace проверит их ещё раз сам.
         done, problems = self._replace_with_progress(self._marked_jobs())
@@ -1265,6 +1398,8 @@ class CompressPage(QWidget):
                      dupcore.human_size(j.size), dupcore.human_size(j.new_size))
         for path, why in problems:
             log.warning("   не заменён: %s — %s", path, why)
+        if done and self.drop_files is None:
+            start_page.remember(self, self.scan_root, len(done), max(0, freed), True)
         gone = {j.path for j in done}
         self.ready = [j for j in self.ready if j.path not in gone]
         self.marked -= gone

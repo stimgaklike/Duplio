@@ -29,6 +29,7 @@ cfg = settings.load()
 cfg["load"] = load
 cfg["kinds"] = ["photo"]
 w = app.MainWindow(cfg)
+w.resize(1420, 880)
 w.show()
 p = w.dups
 for k, b in p.chips.items():

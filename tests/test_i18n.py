@@ -50,8 +50,12 @@ def tables():
     out += [p[1] for p in convcore.PRESETS.values()]
     out += [k[1] for k in convcore.KINDS.values()] + [k[2] for k in convcore.KINDS.values() if k[2]]
     out += [x for a in convcore.ACTIONS.values() for x in a]
+    import settings_page
+    out += [x for row in settings_page.LOAD_OPTIONS for x in row[1:]] + [n for _k, n in settings_page.THEME_OPTIONS]
     import dlcore
-    out += list(dlcore.KINDS.values()) + list(dlcore.QUALITIES.values()) + [why for _rx, why in dlcore.REASONS]
+    import download_page
+    out += list(download_page.SEND.values())
+    out += list(dlcore.KINDS.values()) + list(download_page.WHAT.values()) + [why for _rx, why in dlcore.REASONS]
     for table in (convcore.VIDEO_CODECS, convcore.AUDIO_CODECS, convcore.QUALITIES, convcore.SIZES,
                   convcore.FPSES, convcore.DEVICES):
         out += list(table.values())

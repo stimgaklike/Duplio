@@ -12,12 +12,13 @@ from PySide6.QtCore import QByteArray, QObject, QProcess, QTimer, Qt, Signal
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QProgressBar,
-                               QPushButton, QStackedWidget, QSystemTrayIcon, QTabBar, QTextBrowser,
+                               QPushButton, QSizePolicy, QStackedWidget, QSystemTrayIcon, QTextBrowser,
                                QVBoxLayout, QWidget)
 
 import compcore
 import convcore
 import dlcore
+import gallerycore
 import dupcore
 import i18n
 import logs
@@ -27,6 +28,7 @@ import startup
 import theme
 import ui_util as U
 import updater
+from glyphs import Rail, load_image_plugins
 from i18n import tr
 from logs import log
 from version import VERSION
@@ -143,36 +145,28 @@ class UpdateDialog(QDialog):
 
 
 class Tabs(QWidget):
-    """Шапка со знаком и вкладками + страницы под ней.
+    """Слева столбцом знак и вкладки (значок и подпись), справа — страница. Вкладки рисует glyphs.Rail."""
 
-    Своя, а не QTabWidget: у того угловая область рисует собственную рамку, и знак слева
-    от вкладок оказывался в лишней полосе и ниже вкладок.
-    """
-
-    def __init__(self, brand):
+    def __init__(self, brand, colors):
         super().__init__()
-        col = QVBoxLayout(self)
-        col.setContentsMargins(0, 0, 0, 0)
-        col.setSpacing(0)
-        self.header = QFrame(objectName="header")
-        row = QHBoxLayout(self.header)
+        row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
-        row.addWidget(brand)
-        self.bar = QTabBar()
-        self.bar.setDrawBase(False)
-        self.bar.setExpanding(False)
-        self.bar.setDocumentMode(True)
-        row.addWidget(self.bar, 0, Qt.AlignBottom)
-        row.addStretch()
-        col.addWidget(self.header)
+        self.rail = QFrame(objectName="rail")
+        col = QVBoxLayout(self.rail)
+        col.setContentsMargins(0, 0, 1, 0)
+        col.setSpacing(0)
+        col.addWidget(brand)
+        self.bar = Rail(colors)
+        col.addWidget(self.bar, 1)                       # «Настройки» — внизу столбца
+        row.addWidget(self.rail)
         self.stack = QStackedWidget()
-        col.addWidget(self.stack, 1)
+        row.addWidget(self.stack, 1)
         self.bar.currentChanged.connect(self.stack.setCurrentIndex)
 
-    def addTab(self, page, text):
+    def addTab(self, page, text, icon):
         self.stack.addWidget(page)
-        self.bar.addTab(text)
+        self.bar.add(text, icon)
 
     def setCurrentWidget(self, page):
         self.bar.setCurrentIndex(self.stack.indexOf(page))
@@ -201,6 +195,7 @@ class MainWindow(QMainWindow):
         from phone_page import PhonePage
         from settings_page import SettingsPage
         from thumbs import Thumbs
+        load_image_plugins()
         U.install_hand_cursor(QApplication.instance())     # до создания вкладок: их кнопки тоже получат «пальчик»
         self.cfg = cfg
         self.quitting = False
@@ -209,8 +204,11 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(U.APP_TITLE)
         self.icon = QIcon(resource("icon.ico"))
         self.setWindowIcon(self.icon)
-        self.resize(1320, 880)
-        self.setMinimumSize(1040, 700)
+        room = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(1420, max(1040 + Rail.W, room.width() - 40)), min(880, max(700, room.height() - 40)))
+        self.setMinimumSize(1040 + Rail.W, 700)            # страницам — те же 1040, что до столбца вкладок
+        if room.width() < self.minimumWidth():             # маленький экран: теснее, зато окно не уходит за край
+            self.setMinimumWidth(max(1040, room.width()))
         self.mode = theme.resolve(cfg.get("theme", "system"))
         self.colors = dict(theme.PALETTES[self.mode])
         self.thumbs = Thumbs(360)
@@ -221,7 +219,7 @@ class MainWindow(QMainWindow):
         col.setSpacing(0)
         self.banner = self._build_banner()
         col.addWidget(self.banner)
-        self.tabs = Tabs(self._brand())
+        self.tabs = Tabs(self._brand(), self.colors)
         self.dups = DupsPage(cfg, self.thumbs, self.colors)
         self.compress = CompressPage(cfg, self.colors)
         self.convert = ConvertPage(cfg, self.colors)
@@ -229,14 +227,14 @@ class MainWindow(QMainWindow):
         self.download = DownloadPage(cfg, self.colors)
         self.phone = PhonePage(cfg, self.colors, resource(os.path.join("phone", "page.html")),
                                resource(os.path.join("phone", "Duplio.apk")))
-        self.settings = SettingsPage(cfg)
-        self.tabs.addTab(self.dups, tr("Дубликаты"))
-        self.tabs.addTab(self.compress, tr("Сжатие"))
-        self.tabs.addTab(self.convert, tr("Конвертация"))
-        self.tabs.addTab(self.meta, tr("Метаданные"))
-        self.tabs.addTab(self.download, tr("Скачать"))
-        self.tabs.addTab(self.phone, tr("С телефона"))
-        self.tabs.addTab(self.settings, tr("Настройки"))
+        self.settings = SettingsPage(cfg, self.colors)
+        self.tabs.addTab(self.dups, tr("Дубликаты"), "copies")
+        self.tabs.addTab(self.compress, tr("Сжатие"), "squeeze")
+        self.tabs.addTab(self.convert, tr("Конвертация"), "swap")
+        self.tabs.addTab(self.meta, tr("Метаданные"), "tag")
+        self.tabs.addTab(self.download, tr("Скачать"), "down")
+        self.tabs.addTab(self.phone, tr("С телефона"), "phone")
+        self.tabs.addTab(self.settings, tr("Настройки"), "gear")
         col.addWidget(self.tabs, 1)
         self.setCentralWidget(central)
         # Перетаскивание файлов и папок на окно: подсказка поверх, пока тащат (drop_plan решает, куда что).
@@ -246,23 +244,17 @@ class MainWindow(QMainWindow):
         self.drop_hint.hide()
 
         self.dups.title_changed.connect(self._title)
-        self.dups.go_settings.connect(lambda: self.tabs.setCurrentWidget(self.settings))
         self.dups.settings_changed.connect(lambda: settings.save(self.cfg))
         self.dups.finished.connect(self._scan_finished)
-        self.settings.load_changed.connect(self.dups.set_load_text)
-        self.settings.load_changed.connect(self.compress.set_load_text)
         self.compress.title_changed.connect(self._title)
         self.compress.go_settings.connect(lambda: self.tabs.setCurrentWidget(self.settings))
         self.compress.settings_changed.connect(lambda: settings.save(self.cfg))
         self.compress.finished.connect(self._compress_finished)
-        self.settings.load_changed.connect(self.convert.set_load_text)
         self.convert.title_changed.connect(self._title)
         self.convert.go_settings.connect(lambda: self.tabs.setCurrentWidget(self.settings))
         self.convert.settings_changed.connect(lambda: settings.save(self.cfg))
         self.convert.finished.connect(self._convert_finished)
-        self.settings.load_changed.connect(self.meta.set_load_text)
         self.meta.title_changed.connect(self._title)
-        self.meta.go_settings.connect(lambda: self.tabs.setCurrentWidget(self.settings))
         self.meta.settings_changed.connect(lambda: settings.save(self.cfg))
         self.download.title_changed.connect(self._title)
         self.download.settings_changed.connect(lambda: settings.save(self.cfg))
@@ -278,6 +270,10 @@ class MainWindow(QMainWindow):
         self.upd_bridge.found.connect(self._update_found)
         self.upd_bridge.failed.connect(self._update_failed)
         self.settings.open_logs_requested.connect(lambda: U.open_file(logs.DIR))
+        self.marker = QTimer(self, interval=300)
+        self.marker.timeout.connect(self._show_marks)
+        self.marker.start()
+        self.tabs.tabBar().currentChanged.connect(lambda _i: self._show_marks())
         self._build_tray()
         self.apply_theme()
         self._crash_shown = False
@@ -294,17 +290,34 @@ class MainWindow(QMainWindow):
             U.open_file(logs.DIR)
         self._crash_shown = False
 
+    def _show_marks(self):
+        """Метки на вкладках: где идёт работа, где закончилась и где не вышло. Открыл вкладку — итог увиден."""
+        rail, seen = self.tabs.tabBar(), self.isVisible() and not self.isMinimized()
+        if not seen:                                     # в трее меток никто не видит — и работать не за чем
+            return
+        for i, page in enumerate((self.dups, self.compress, self.convert, self.meta, self.download, self.phone)):
+            text = page.step_text.text()
+            if page.busy or getattr(page, "surveying", False):
+                top = page.bar.maximum() if hasattr(page.bar, "maximum") else 1000
+                rail.set_mark(i, "work", round(page.bar.value() / top, 2) if top else None, text)
+                continue
+            if page.outcome and seen and self.tabs.currentWidget() is page:
+                page.outcome = ""
+            rail.set_mark(i, page.outcome, None, "" if not page.outcome else
+                          tr("Остановилось из-за ошибки") if page.outcome == "fail" else text)
+
     def _brand(self):
-        """Знак и название слева от вкладок."""
+        """Знак и название над вкладками."""
         box = QWidget()
-        row = QHBoxLayout(box)
-        row.setContentsMargins(22, 0, 22, 0)
-        row.setSpacing(8)
+        box.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        row = QVBoxLayout(box)
+        row.setContentsMargins(0, 20, 0, 14)
+        row.setSpacing(4)
         mark = QLabel()
         mark.setPixmap(QPixmap(resource(os.path.join("icons", "mark-64.png"))).scaled(
-            26, 26, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        row.addWidget(mark)
-        row.addWidget(U.label("Duplio", "brand"))
+            32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        row.addWidget(mark, 0, Qt.AlignHCenter)
+        row.addWidget(U.label("Duplio", "brand"), 0, Qt.AlignHCenter)
         return box
 
     # ---------- обновления
@@ -549,6 +562,8 @@ class MainWindow(QMainWindow):
         convcore.clean_work()
         metacore.clean_work()
         dlcore.clean_work()                     # недокачанные куски
+        from gallery_view import forget_copied
+        forget_copied()
         settings.save(self.cfg)
         log.info("Выход")
         release_mutex()
@@ -702,7 +717,7 @@ class MainWindow(QMainWindow):
         self.bring_back()
         if folder and os.path.isdir(folder) and not self.dups.busy:
             self.tabs.setCurrentWidget(self.dups)
-            self.dups.folder.setText(os.path.normpath(folder))
+            self.dups.set_folder(os.path.normpath(folder))
 
 
 _mutex = None
@@ -761,6 +776,8 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(U.APP_TITLE)
     app.setQuitOnLastWindowClosed(False)            # окно может прятаться в трей
+    # Windows выключают: «Выхода» в журнале не будет — пусть видно, что это не вылет
+    app.commitDataRequest.connect(lambda _m: log.info("Windows завершает работу — программа закрывается вместе с ней"))
     in_tray = startup.ARG in sys.argv[1:]           # запуск вместе с Windows: только значок у часов
     args = [a for a in sys.argv[1:] if a not in ("--scan", startup.ARG)]
     folder = args[0] if args and os.path.isdir(args[0]) else ""
@@ -777,6 +794,7 @@ def main():
     compcore.clean_work()                             # сжатые копии от прошлого запуска (если он упал)
     convcore.clean_work()
     dlcore.clean_work()
+    gallerycore.clean_work()
     win = MainWindow(cfg)
     win.server = listen(win)
     if not in_tray or not QSystemTrayIcon.isSystemTrayAvailable():
@@ -785,7 +803,7 @@ def main():
     # Duplio.exe "E:\Фото" или перетащить папку на значок — папка подставится, поиск — кнопкой.
     # Duplio.exe --scan "E:\Фото" — сразу начать поиск.
     if folder:
-        win.dups.folder.setText(os.path.normpath(folder))
+        win.dups.set_folder(os.path.normpath(folder))
         if autostart:
             win.dups.start_scan()
     win.maybe_check_updates()

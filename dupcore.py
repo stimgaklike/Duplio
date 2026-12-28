@@ -236,12 +236,48 @@ LOAD_LEVELS = {
 }
 
 
-def find_duplicates(root, progress=None, cancel=None, kinds=DEFAULT_KINDS, load="normal", on_group=None):
+def _near(files, only, errors, cloud):
+    """Из найденных — только ровня выбранным по размеру, плюс сами выбранные. Возвращает (файлы, пути выбранных).
+
+    Выбранный узнаём по номеру файла на диске, а не по пути: жёсткая ссылка — тот же файл под другим именем,
+    и принять её за копию нельзя.
+    """
+    ids = {}
+    for path in only:
+        try:
+            st = os.stat(path)
+        except OSError as e:
+            errors.append((path, e.strerror or str(e)))
+            continue
+        if is_cloud_only(st):
+            cloud.append(path)
+        elif st.st_size:
+            ids[(st.st_dev, st.st_ino) if st.st_ino else os.path.normcase(os.path.realpath(path))] = \
+                MediaFile(os.path.normpath(path), st.st_size, st.st_mtime)
+    sizes = {m.size for m in ids.values()}
+    out, want = [], set()
+    for m in files:
+        if m.size not in sizes:
+            continue
+        try:
+            st = os.stat(m.path)
+        except OSError as e:
+            errors.append((m.path, e.strerror or str(e)))
+            continue
+        out.append(m)
+        if ids.pop((st.st_dev, st.st_ino) if st.st_ino else os.path.normcase(os.path.realpath(m.path)), None):
+            want.add(m.path)
+    out.extend(ids.values())
+    return out, want | {m.path for m in ids.values()}
+
+
+def find_duplicates(root, progress=None, cancel=None, kinds=DEFAULT_KINDS, load="normal", on_group=None, only=None):
     """progress(шаг, название, сделано, всего, единица) — единица "files" или "bytes".
 
     Шаг 1 — обход папок (всего неизвестно, 0), шаг 2 — сравнение краёв файлов,
     шаг 3 — полное сравнение. Шагу, которому нечего делать, приходит 0 из 0.
     load — уровень нагрузки из LOAD_LEVELS.
+    only — пути файлов, чьи копии нужны: остальные группы не ищем и целиком не читаем. Сами файлы могут лежать и вне root.
     on_group(группа) — вызывается сразу, как только группа копий подтверждена (из потока поиска).
     """
     progress = progress or (lambda *a: None)
@@ -256,6 +292,9 @@ def find_duplicates(root, progress=None, cancel=None, kinds=DEFAULT_KINDS, load=
         cloud = []
         files = collect(root, cancel, res.errors, kinds,
                         on_file=lambda n: progress(1, "Ищу файлы", n, 0, "files"), cloud=cloud)
+        want = None
+        if only:
+            files, want = _near(files, only, res.errors, cloud)
         res.cloud_skipped = len(cloud)
         res.files_seen = len(files)
         res.bytes_seen = sum(m.size for m in files)
@@ -265,6 +304,9 @@ def find_duplicates(root, progress=None, cancel=None, kinds=DEFAULT_KINDS, load=
             if mf.size > 0:
                 by_size.setdefault(mf.size, []).append(mf)
         groups = [g for g in by_size.values() if len(g) > 1]
+
+        def wanted(g):
+            return want is None or any(m.path in want for m in g)
 
         # Быстрый отсев: начало и конец файла. Маленькие файлы этот шаг не экономит.
         big = [g for g in groups if g[0].size > 2 * EDGE]
@@ -281,7 +323,7 @@ def find_duplicates(root, progress=None, cancel=None, kinds=DEFAULT_KINDS, load=
                 progress(2, "Сравниваю начала и концы файлов", done[0], total, "files")
             return k
 
-        groups = small + _regroup(big, edge_key, res.errors, workers, init)
+        groups = [g for g in small + _regroup(big, edge_key, res.errors, workers, init) if wanted(g)]
 
         # Полное сравнение содержимого — только тем, кто совпал по размеру и краям.
         # Группа за группой, самые выгодные (больше всего места) — первыми: каждая подтверждённая
@@ -306,7 +348,7 @@ def find_duplicates(root, progress=None, cancel=None, kinds=DEFAULT_KINDS, load=
                     res.errors.append((mf.path, e.strerror or str(e)))
                     continue
                 buckets.setdefault(key, []).append(mf)
-            return [b for b in buckets.values() if len(b) > 1]
+            return [b for b in buckets.values() if len(b) > 1 and wanted(b)]
 
         def found(sub):
             sort_keep_first(sub, "oldest")

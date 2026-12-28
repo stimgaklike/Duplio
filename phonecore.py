@@ -1,13 +1,21 @@
 """Приём файлов с телефона по домашней сети — без окна.
 
-Телефон открывает адрес из QR-кода (страница phone/page.html или приложение) и отправляет файлы по одному: PUT с именем,
-датой и размером в заголовках. В адресе — код: без него сервер отвечает 404 на всё. Слушаем только адрес домашней
-сети, а не все сразу (на VPN приёма нет). Файл пишется под временным именем и получает своё, только когда пришёл
-целиком; занятое имя не затирается — «(2)».
+На одном порту два разговора. Приложение ходит по TLS (securecore.py): путь /app…, в заголовке X-Duplio — номер
+телефона и его ключ. Ключ телефон получает один раз, по одноразовому ключу из QR-кода (/pair), и связан, пока его не
+отключат здесь или в нём самом. Без шифрования отдаётся только страница phone/page.html с установкой приложения, а если
+человек разрешил (browser) — принимаются и файлы с этой страницы: браузер свой сертификат компьютера не примет.
 
-Адрес компьютера сменился — телефон ищет его сам: рассылает по сети «duplio?1 …» (UDP, тот же порт), отвечает только
-тот, у кого тот же код. Сам код по сети при этом не ходит: и вопрос, и ответ подписаны им (HMAC), а адрес — внутри
-подписи, поэтому чужое устройство не может увести телефон к себе.
+Файлы идут по одному: PUT с именем, датой и размером в заголовках. Слушаем только адрес домашней сети, а не все сразу
+(на VPN приёма нет). Файл пишется под временным именем и получает своё, только когда пришёл целиком; занятое имя не
+затирается — «(2)».
+
+Адрес компьютера сменился — телефон ищет его сам: рассылает по сети «duplio?2 …» (UDP, тот же порт), отвечает только
+тот, кто выдал этому телефону ключ. Сам ключ по сети при этом не ходит: и вопрос, и ответ подписаны им (HMAC), а адрес —
+внутри подписи, поэтому чужое устройство не может увести телефон к себе.
+
+Что ещё спрашивает приложение: /have — что из списка похоже на уже лежащее (имя, размер, дата — быстро); /same — что
+лежит точно такое же (SHA-256 всего файла): только после этого ответа телефон предлагает убрать снимки у себя;
+/out — файлы, которые человек на компьютере выбрал для телефона; /live — постоянная связь (livecore.py).
 """
 
 import ctypes
@@ -22,26 +30,63 @@ import select
 import shutil
 import socket
 import socketserver
+import ssl
 import struct
+import sys
 import threading
 import time
 from urllib.parse import unquote
 
+import livecore
+import securecore
 from logs import log
 
 PORT = 8765                      # постоянный: телефон запоминает адрес вместе с портом
 PORT_TRIES = 10
 PART = re.compile(r"\.duplio-[0-9a-f]{16}\.part")
-TOKEN = re.compile(r"[A-Za-z0-9_-]{16,24}")
+TOKEN = re.compile(r"[A-Za-z0-9_-]{7}")           # код страницы: с ключом подключения помещается в QR-код
+PHONE = re.compile(r"[0-9a-f]{16}")               # номер телефона
+HELLO = 10                       # столько секунд ждём первых слов от того, кто подключился
 FREE_LEFT = 2 ** 30              # столько на диске не занимаем
 QUIET = 20                       # телефон пропал: столько секунд без файлов — приём пачки закончен
 CHUNK = 1 << 20
-BODY_MAX = 8 << 20             # список файлов от телефона: 40 000 имён — около 3 МБ
+BODY_MAX = 16 << 20            # список файлов от телефона: 40 000 имён — около 3 МБ; пачка картинок — до 1 МБ
 APK_TYPE = "application/vnd.android.package-archive"
+CLOUD = 0x1000 | 0x40000 | 0x400000      # файл только в облаке (OneDrive): чтение начало бы его скачивать
+CALLS = (0, 2, 10, 60)           # включились — зовём телефоны, которые держат связь: на этих секундах, потом раз в CALL_EVERY
+CALL_EVERY = 300
+AWAKE_EVERY = 20                 # так часто напоминаем Windows, что компьютер занят
+
+
+KINDS = {                        # «Раскладывать по папкам»: ключ → (названия папок, расширения)
+    "photo": (("Фото", "Photos"), "jpg jpeg jpe png gif webp heic heif avif bmp tif tiff dng raw arw cr2 cr3 nef orf rw2 "
+              "raf svg jxl"),
+    "video": (("Видео", "Videos"), "mp4 mov m4v 3gp 3g2 mkv webm avi wmv mts m2ts mpg mpeg ts flv"),
+    "music": (("Музыка", "Music"), "mp3 m4a aac flac wav ogg oga opus wma amr mid midi aiff m4b"),
+    "docs": (("Документы", "Documents"), "pdf doc docx docm odt rtf txt md xls xlsx xlsm ods csv ppt pptx odp epub fb2 "
+             "djvu mobi html htm xml json vcf ics pages numbers key"),
+    "archive": (("Архивы", "Archives"), "zip rar 7z tar gz tgz bz2 xz zst iso"),
+    "app": (("Приложения", "Apps"), "apk apks xapk aab exe msi"),
+    "other": (("Другое", "Other"), ""),
+}
+KIND_OF = {ext: kind for kind, (_names, exts) in KINDS.items() for ext in exts.split()}
+KIND_FOLDERS = [n for names, _exts in KINDS.values() for n in names]
 
 
 def new_token():
+    """Код страницы установки."""
+    return secrets.token_urlsafe(6)[:7]
+
+
+def new_key():
+    """Одноразовый ключ подключения: 96 бит."""
     return secrets.token_urlsafe(12)
+
+
+def kind_folder(name, lang="ru"):
+    """Папка для файла по его расширению."""
+    names = KINDS[KIND_OF.get(os.path.splitext(name)[1][1:].lower(), "other")][0]
+    return names[lang == "en"]
 
 
 def clean_name(name):
@@ -53,13 +98,20 @@ def clean_name(name):
     return stem[:150] + ext[:20]
 
 
-def seal(token, text):
-    return hmac.new(token.encode(), text.encode(), hashlib.sha256).hexdigest()[:32]
-
-
 def folder_id(path):
     """Как телефон называет папку: сам путь по сети не ходит."""
     return hashlib.sha256(os.path.normcase(path).encode("utf-8", "surrogatepass")).hexdigest()[:12]
+
+
+def pc_id():
+    """Узнать тот же компьютер после смены кода: по нему телефон ведёт список отправленного."""
+    return hashlib.sha256(f"duplio {socket.gethostname()} {os.path.expanduser('~')}".encode(
+        "utf-8", "surrogatepass")).hexdigest()[:12]
+
+
+def stay_awake():
+    """Отложить сон Windows по бездействию. Только отсчёт заново — снимать ничего не нужно."""
+    ctypes.windll.kernel32.SetThreadExecutionState(1)            # ES_SYSTEM_REQUIRED
 
 
 def _key(name):
@@ -68,19 +120,50 @@ def _key(name):
     return re.sub(r" \(\d+\)$", "", stem).casefold() + ext.casefold()
 
 
-def already(folder, files):
-    """Номера файлов телефона [(имя, размер, время в мс)], которые в папке уже лежат: то же имя, размер и дата."""
+def _entries(folders):
+    """Файлы папок и папок по видам внутри них («Фото», «Видео»…): (путь, имя, stat). Остальные вложенные и
+    недопринятое — мимо. По видам смотрим всегда: раскладку могли включать раньше или на другом языке."""
+    for folder in (os.path.join(f, sub) if sub else f for f in folders for sub in ("", *KIND_FOLDERS)):
+        try:
+            with os.scandir(folder) as it:
+                for e in it:
+                    if e.is_file() and not PART.fullmatch(e.name):
+                        yield e.path, e.name, e.stat()
+        except OSError:
+            continue
+
+
+def already(folders, files):
+    """Номера файлов телефона [(имя, размер, время в мс)], которые в папках уже лежат: то же имя, размер и дата."""
     have = {}
-    try:
-        with os.scandir(folder) as it:
-            for e in it:
-                if e.is_file() and not PART.fullmatch(e.name):
-                    st = e.stat()
-                    have.setdefault((_key(e.name), st.st_size), []).append(st.st_mtime)
-    except OSError:
-        return []
+    for _path, name, st in _entries(folders):
+        have.setdefault((_key(name), st.st_size), []).append(st.st_mtime)
     return [i for i, (name, size, ms) in enumerate(files)
             if any(abs(t - ms / 1000) <= 2 for t in have.get((_key(name), size), ()))]
+
+
+def same(folders, files, step=lambda: None):
+    """Номера файлов телефона [(размер, SHA-256)], которые в папках лежат точно такими же.
+
+    Каждый подходящий по размеру файл читается целиком и заново: по этому ответу с телефона убирают снимки.
+    """
+    want = {size for size, _ in files}
+    have = set()
+    for path, _name, st in _entries(folders):
+        if st.st_size not in want or st.st_file_attributes & CLOUD:
+            continue
+        h, n = hashlib.sha256(), 0
+        try:
+            with open(path, "rb") as f:
+                while data := f.read(CHUNK):
+                    h.update(data)
+                    n += len(data)
+                    step()
+        except OSError:
+            continue
+        if n == st.st_size:
+            have.add((n, h.hexdigest()))
+    return [i for i, f in enumerate(files) if f in have]
 
 
 def place(part, folder, name):
@@ -131,25 +214,45 @@ class _Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
     request_queue_size = 32
 
     def handle_error(self, request, client_address):
-        log.debug("С телефона: соединение оборвалось", exc_info=True)
+        """Обрыв связи — дело обычное; всё остальное — наша ошибка, и в журнале она должна быть."""
+        e = sys.exc_info()[1]
+        if not isinstance(e, OSError):                   # сюда входят и TLS, и таймауты
+            log.error("С телефона: ошибка при ответе телефону", exc_info=True)
 
 
 class Receiver:
     """Приём: start(адрес) / stop(); что пришло — on_file(путь, размер), на сколько — state()."""
 
-    def __init__(self, folder, page, apk=None, lang="ru"):
+    def __init__(self, folder, page, apk=None, lang="ru", secret=None):
         self.folder = folder             # менять можно на ходу: следующий файл — уже туда
         self.page, self.apk, self.lang = page, apk, lang
-        self.token = ""
+        self.token = ""                  # код страницы в адресе
+        self.key = ""                    # одноразовый ключ подключения; подключился телефон — новый
+        self.secret = secret             # файл с ключом и сертификатом; None — только страница
+        self.cert = ""
+        self.phones = []                 # подключённые: [{"id", "name", "secret", "added"}]
+        self.on_pair = lambda: None      # телефон подключился или отключился сам — запомнить phones
+        self.browser = False             # принимать и со страницы в браузере, без шифрования
+        self.sort = False                # раскладывать по папкам: «Фото», «Видео»…
+        self._tls = None
         self.on_file = lambda path, size: None
         self.on_phone = lambda: None     # телефон открыл страницу или приложение
         self.folders = lambda: [self.folder]     # из чего телефон может выбрать
         self.on_folder = lambda path: None       # телефон выбрал другую папку
+        self.on_taken = lambda path: None        # телефон забрал файл, который ему отправили
+        self._out = {}                   # что ждёт телефон: номер → (путь, размер, время в мс)
+        self._awake = 0.0
         self.apk_version = 0             # что лежит в apk — приложение предложит обновиться
         self.ip, self.port = "", 0
         self._server = None
         self._lock = threading.Lock()
         self._socks = set()
+        self._noted = set()              # что уже записано в журнал: (адрес, что было)
+        self.live = livecore.Live()      # телефоны, которые держат связь постоянно
+        self.live.on_port = self._waits
+        self.on_gallery = lambda phone, data: None              # список снимков телефона или перемены в нём
+        self.on_thumbs = lambda phone, side, got: None         # картинки: номер → JPEG
+        self.on_log = lambda phone, text: None                 # журнал приложения с телефона
         self._forget()
 
     def _forget(self):
@@ -163,10 +266,14 @@ class Receiver:
 
     @property
     def url(self):
-        return f"http://{self.ip}:{self.port}/{self.token}" if self.on else ""
+        """Адрес для QR-кода. Ключ — после «#»: эту часть браузер по сети не отправляет."""
+        return f"http://{self.ip}:{self.port}/{self.token}#{self.key}" if self.on else ""
 
     def start(self, ip, port=PORT):
         self.stop()
+        if self.secret and self._tls is None:
+            self._tls, self.cert = securecore.identity(self.secret)
+        self.key = self.key or new_key()
         for p in range(port, port + PORT_TRIES) if port else (0,):
             try:
                 server = _Server((ip, p), _handler(self))
@@ -176,7 +283,8 @@ class Receiver:
         else:
             raise err
         self.ip, self.port, self._server = ip, server.server_address[1], server
-        threading.Thread(target=server.serve_forever, args=(0.1,), daemon=True).start()
+        self._noted.clear()
+        threading.Thread(target=server.serve_forever, args=(0.3,), daemon=True).start()
         self._finder = threading.Thread(target=self._answer, args=(server,), daemon=True)
         self._finder.start()
         clean_parts(self.folder)
@@ -193,7 +301,7 @@ class Receiver:
             socks = list(self._socks)
         for s in socks:                  # начатые файлы обрываем: их временные копии уберёт обработчик
             try:
-                s.shutdown(2)
+                socket.socket.shutdown(s, 2)     # мимо SSLSocket: его читает другой поток
             except OSError:
                 pass
         end = time.monotonic() + 3
@@ -207,24 +315,159 @@ class Receiver:
         log.info("С телефона: приём выключен")
 
     def _answer(self, server):
-        """Телефон ищет компьютер по сети: ответить, если код у него наш."""
-        ip, port, token = self.ip, self.port, self.token
+        """Телефон ищет компьютер по сети: ответить, если он подключён к нам."""
+        ip, port = self.ip, self.port
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             try:
                 s.bind((ip, port))
             except OSError as e:
                 log.warning("С телефона: поиск по сети не включился: %s", e)
                 return
-            s.settimeout(0.3)
+            s.settimeout(0.5)
+            calls, began = iter(CALLS), time.monotonic()
+            due = next(calls)
             while self._server is server:
+                if time.monotonic() - began >= due:
+                    self._call(s)
+                    due = next(calls, due + CALL_EVERY)
                 try:
                     data, who = s.recvfrom(512)
-                    m = re.fullmatch(rb"duplio\?1 ([0-9a-f]{16}) ([0-9a-f]{32})", data)
-                    if m and hmac.compare_digest(m[2].decode(), seal(token, "find " + m[1].decode())):
-                        here = f"{m[1].decode()} {ip} {port}"
-                        s.sendto(f"duplio!1 {here} {seal(token, 'here ' + here)}".encode(), who)
+                    if m := re.fullmatch(rb"duplio\?0 ([0-9a-f]{16})", data):     # «есть тут кто?» — только «есть»: ни имени, ни кода
+                        s.sendto(f"duplio!0 {m[1].decode()}".encode(), who)
+                        continue
+                    m = re.fullmatch(r"duplio\?2 ([0-9a-f]{16}) ([0-9a-f]{16}) ([0-9a-f]{64})", data.decode("latin-1"))
+                    key = m and self._secret_of(m[1])
+                    if key and securecore.sealed(key, "find " + m[2], m[3]):
+                        here = f"{m[2]} {ip} {port}"
+                        s.sendto(f"duplio!2 {here} {securecore.seal(key, 'here ' + here)}".encode(), who)
+                        self._note(who[0], "ищет по сети, наш")
+                    else:
+                        self._note(who[0], "ищет по сети, не подключён")
                 except OSError:              # тишина (timeout) или Windows сообщила о чужой закрытой двери
                     pass
+
+    def _waits(self, phone, port):
+        """Телефон ждёт зова на этом порту (0 — уже нет). Помним и после перезагрузки: вместе со связкой."""
+        ip = next((s.getpeername()[0] for s in [self.live.link(phone)] if s), "")
+        at = [ip, port] if port and ip else None
+        mine = next((p for p in self.phones if p["id"] == phone), None)
+        if mine is not None and mine.get("at") != at:
+            mine.pop("at", None)
+            if at:
+                mine["at"] = at
+            self.on_pair()
+
+    def _call(self, sock):
+        """Мы включились (или связь пропала) — позвать телефоны, которые её держали: сами они нас не ищут, берегут батарею."""
+        for p in list(self.phones):
+            if not isinstance(p.get("at"), list) or (self.live.about(p["id"]) or {}).get("on"):
+                continue
+            here = f"{secrets.token_hex(8)} {self.ip} {self.port}"
+            try:
+                sock.sendto(f"duplio!3 {here} {securecore.seal(p['secret'], 'call ' + here)}".encode(), tuple(p["at"]))
+            except (OSError, TypeError, ValueError, OverflowError):
+                pass
+
+    def _note(self, ip, what):
+        """В журнал — кто стучался и чем кончилось; одно и то же с одного адреса — раз за включение."""
+        with self._lock:
+            if (ip, what) in self._noted or len(self._noted) > 200:
+                return
+            self._noted.add((ip, what))
+        log.info("С телефона: %s — %s", ip, what)
+
+    # ---------- подключённые телефоны
+
+    def _secret_of(self, phone):
+        return next((p["secret"] for p in self.phones if p["id"] == phone), "")
+
+    def knows(self, head):
+        """Заголовок X-Duplio «номер.ключ» — от подключённого телефона? Его номер или ""."""
+        phone, _, key = (head or "").partition(".")
+        mine = self._secret_of(phone)
+        return phone if mine and hmac.compare_digest(mine.encode(), key.encode("latin-1", "replace")) else ""
+
+    def pair(self, ask):
+        """Телефон с ключом из QR-кода: проверить и ответить так же; join — ещё и подключить. Не сошлось — None."""
+        phone, nonce, name = str(ask["id"]), str(ask["n"]), str(ask.get("name", ""))
+        if not PHONE.fullmatch(phone) or not re.fullmatch(r"[0-9a-f]{32}", nonce):
+            return None
+        join, name = ask.get("join") is True, re.sub(r"[\x00-\x1f]", " ", name).strip()[:40] or "?"
+        with self._lock:
+            key = self.key
+            if not securecore.sealed(key, f"phone {phone} {nonce} {int(join)} {self.cert}", ask["m"]):
+                return None
+            mine = secrets.token_hex(32) if join else ""
+            if join:                                     # ключ одноразовый; тот же телефон — на место прежнего
+                self.key = new_key()
+                self.phones = [p for p in self.phones if p["id"] != phone] + [
+                    {"id": phone, "name": name, "secret": mine, "added": int(time.time())}]
+        if join:
+            log.info("С телефона: подключён новый телефон, всего %d", len(self.phones))
+            self.on_pair()
+        return {"name": socket.gethostname(), "pc": pc_id(), "secret": mine,
+                "m": securecore.seal(key, f"pc {phone} {nonce} {mine} {self.cert}")}
+
+    def unpair(self, phone=None):
+        """Отключить телефон, без номера — все."""
+        with self._lock:
+            self.phones = [p for p in self.phones if phone and p["id"] != phone]
+        self.on_pair()
+
+    def place_for(self, folder, name):
+        """Куда лечь готовому файлу: сама папка или «Фото», «Видео»… внутри неё."""
+        if not self.sort:
+            return folder
+        inner = os.path.join(folder, kind_folder(name, self.lang))
+        try:
+            os.makedirs(inner, exist_ok=True)
+            return inner
+        except OSError:                                  # имя занято файлом — кладём в саму папку
+            return folder
+
+    # ---------- папка и файлы для телефона
+
+    def where(self, wanted):
+        """Папка, которую выбрал этот телефон; не выбирал или её больше нет в списке — общая."""
+        return next((p for p in self.folders() if folder_id(p) == wanted), self.folder) if wanted else self.folder
+
+    def send_out(self, paths):
+        """Положить файлы для телефона. Телефон заберёт сам: постучаться к нему отсюда нельзя."""
+        with self._lock:
+            waiting = {os.path.normcase(p) for p, _, _ in self._out.values()}
+            for p in paths:
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                if os.path.isfile(p) and os.path.normcase(p) not in waiting:
+                    waiting.add(os.path.normcase(p))
+                    self._out[secrets.token_hex(8)] = p, st.st_size, int(st.st_mtime * 1000)
+
+    def out(self):
+        """Что ждёт телефон: [(номер, путь, размер, время)]. Пропавшие с диска сами уходят из списка."""
+        with self._lock:
+            for k in [k for k, v in self._out.items() if not os.path.isfile(v[0])]:
+                del self._out[k]
+            return [(k, *v) for k, v in self._out.items()]
+
+    def clear_out(self):
+        with self._lock:
+            self._out.clear()
+
+    def _taken(self, key):
+        with self._lock:
+            got = self._out.pop(key, None)
+        if got:
+            self.on_taken(got[0])
+        return got is not None
+
+    def _busy(self):
+        """Идёт работа для телефона: компьютер не должен заснуть посреди неё."""
+        now = time.monotonic()
+        if now - self._awake > AWAKE_EVERY:
+            self._awake = now
+            stay_awake()
 
     # ---------- ход
 
@@ -252,6 +495,7 @@ class Receiver:
             self._now[key] = 0
 
     def _step(self, key, n):
+        self._busy()
         with self._lock:
             self._now[key] += n
 
@@ -265,12 +509,19 @@ class Receiver:
 
 
 def _handler(rc):
+    import gallerycore                    # он сам берёт отсюда разбор папок — поэтому не наверху
+
     class Handler(http.server.BaseHTTPRequestHandler):
         timeout = 60
         rbufsize = 0                      # тело читаем прямо из соединения — см. _more
         server_version, sys_version = "Duplio", ""
 
         def setup(self):
+            """TLS или обычный HTTP — видно по первому байту. Рукопожатие — здесь, в своём потоке."""
+            self.app, self.phone = False, ""
+            self.request.settimeout(HELLO)
+            if rc._tls and self.request.recv(1, socket.MSG_PEEK) == b"\x16":
+                self.request, self.app = rc._tls.wrap_socket(self.request, server_side=True), True
             super().setup()
             with rc._lock:
                 rc._socks.add(self.connection)
@@ -279,12 +530,22 @@ def _handler(rc):
             with rc._lock:
                 rc._socks.discard(self.connection)
             super().finish()
+            if self.app:                       # сам server закроет только прежнюю обёртку соединения
+                try:
+                    socket.socket.shutdown(self.connection, socket.SHUT_WR)
+                except OSError:
+                    pass
+                self.connection.close()
 
         def log_message(self, *a):
             pass
 
         def _is(self, tail=""):
-            return hmac.compare_digest(self.path.encode("latin-1", "replace"), f"/{rc.token}{tail}".encode())
+            """Просьба приложения (TLS и подключённый телефон) или, где можно, страницы в браузере."""
+            if self.app:
+                return self.path == "/app" + tail and bool(rc.knows(self.headers.get("X-Duplio")))
+            return (tail == "/Duplio.apk" or tail in ("", "/info") and (rc.browser or not tail and self.command == "GET")) \
+                and hmac.compare_digest(self.path.encode("latin-1", "replace"), f"/{rc.token}{tail}".encode())
 
         def _reply(self, code, body=b"", kind="text/plain; charset=utf-8"):
             self.send_response(code)
@@ -299,7 +560,18 @@ def _handler(rc):
         def _more(self, n):
             """Следующий кусок файла. Ждём понемногу: в Windows shutdown() не будит чтение, если телефон молчит."""
             end = time.monotonic() + self.timeout
-            while rc.on and time.monotonic() < end:
+            while self.app and rc.on and time.monotonic() < end:
+                self.connection.settimeout(0.2)
+                try:
+                    data = self.connection.recv(n)
+                except (TimeoutError, ssl.SSLWantReadError):
+                    continue
+                finally:
+                    self.connection.settimeout(self.timeout)
+                if data:
+                    return data
+                break
+            while not self.app and rc.on and time.monotonic() < end:
                 if select.select([self.connection], [], [], 0.2)[0]:
                     data = self.connection.recv(n)
                     if data:
@@ -311,28 +583,66 @@ def _handler(rc):
             has_apk = bool(rc.apk) and os.path.exists(rc.apk)
             if self._is("/info"):
                 rc.on_phone()
+                rc._note(self.client_address[0], "на связи")
                 info = {"dest": os.path.basename(rc.folder) or rc.folder, "id": folder_id(rc.folder),
                         "folders": [{"id": folder_id(p), "name": os.path.basename(p) or p} for p in rc.folders()],
-                        "app": rc.apk_version if has_apk else 0}
+                        "app": rc.apk_version if has_apk else 0,
+                        "v": 4, "sort": rc.sort, "pc": pc_id(), "name": socket.gethostname(),
+                        "out": [{"id": k, "name": os.path.basename(p), "size": size, "ms": ms}
+                                for k, p, size, ms in rc.out()]}
                 self._reply(200, json.dumps(info).encode(), "application/json")
+            elif self.app and self._is("/live"):
+                server, self.close_connection = rc._server, True
+                rc._note(self.client_address[0], "держит связь")
+                phone = rc.knows(self.headers.get("X-Duplio"))
+                key = rc._secret_of(phone)               # отключили телефон или связали заново — и эта связь кончилась
+                rc.live.serve(self.connection, phone, lambda: rc._server is server and rc._secret_of(phone) == key)
             elif self._is("/Duplio.apk") and has_apk:
                 with open(rc.apk, "rb") as f:
                     self._reply(200, f.read(), APK_TYPE)
-            elif self._is():
+            elif item := next((o for o in rc.out() if self._is("/out/" + o[0])), None):
+                self._give(item[1])
+            elif not self.app and self._is():
                 rc.on_phone()
                 with open(rc.page, encoding="utf-8") as f:
-                    page = f.read().replace("{{lang}}", rc.lang).replace("{{apk}}", "1" if has_apk else "")
+                    page = f.read().replace("{{lang}}", rc.lang).replace("{{apk}}", "1" if has_apk else "")\
+                        .replace("{{web}}", "1" if rc.browser else "")
                 self._reply(200, page.encode(), "text/html; charset=utf-8")
             else:
+                if self.path != "/favicon.ico":            # значок браузер просит сам
+                    rc._note(self.client_address[0], "телефон не подключён" if self.app else "код страницы чужой")
                 self._reply(404)
 
+        def _give(self, path):
+            """Файл — телефону, кусками. Размер — тот, что у открытого файла: его телефон и проверит."""
+            try:
+                with open(path, "rb") as f:
+                    size = left = os.fstat(f.fileno()).st_size
+                    self.send_response(200)
+                    for k, v in (("Content-Type", "application/octet-stream"), ("Content-Length", str(size)),
+                                 ("Cache-Control", "no-store"), ("Connection", "close")):
+                        self.send_header(k, v)
+                    self.end_headers()
+                    self.close_connection = True
+                    while left and rc.on and (data := f.read(min(left, CHUNK))):
+                        self.wfile.write(data)
+                        left -= len(data)
+                        rc._busy()
+            except ConnectionError:
+                pass
+            except OSError as e:
+                log.info("С телефона: файл для телефона не прочитался (%s)", type(e).__name__)
+                self.close_connection = True
+
         def do_POST(self):
-            """/have — что из списка телефона уже в папке; /dest — складывать в другую папку из известных."""
-            if not (self._is("/have") or self._is("/dest")):
+            """/gallery, /thumbs — ответы на просьбы галереи; /have — что похоже на уже принятое; /same — что лежит точно таким же; /dest — сменить общую папку
+            (приложение до 0.5); /taken — телефон сохранил файл с компьютера."""
+            pair = self.app and self.path == "/pair"
+            if not pair and not any(self._is(t) for t in ("/have", "/same", "/dest", "/taken", "/bye", "/gallery", "/thumbs", "/log")):
                 self._reply(404)
                 return
             size = self.headers.get("Content-Length", "")
-            if not re.fullmatch(r"\d{1,8}", size) or int(size) > BODY_MAX:
+            if not re.fullmatch(r"\d{1,8}", size) or int(size) > (4096 if pair else BODY_MAX):
                 self._reply(413)
                 return
             left, parts = int(size), []
@@ -340,15 +650,51 @@ def _handler(rc):
                 while left:
                     parts.append(self._more(min(left, CHUNK)))
                     left -= len(parts[-1])
+                if self._is("/log"):
+                    rc.on_log(rc.knows(self.headers.get("X-Duplio")), b"".join(parts).decode("utf-8", "replace"))
+                    self._reply(200)
+                    return
+                if self._is("/thumbs"):
+                    side = self.headers.get("X-Side", "")
+                    rc.on_thumbs(rc.knows(self.headers.get("X-Duplio")), int(side) if re.fullmatch(r"\d{2,4}", side) else 0,
+                                 gallerycore.frames(b"".join(parts)))
+                    self._reply(200)
+                    return
                 data = json.loads(b"".join(parts))
+                if self._is("/gallery"):
+                    if not isinstance(data, dict):
+                        raise ValueError
+                    rc.on_gallery(rc.knows(self.headers.get("X-Duplio")), data)
+                    self._reply(200)
+                    return
+                if pair:
+                    got = rc.pair(data)
+                    if got is None:
+                        rc._note(self.client_address[0], "подключается, но ключ из QR-кода не тот")
+                    self._reply(200 if got else 404, json.dumps(got or {}).encode(), "application/json")
+                    return
+                if self._is("/bye"):
+                    rc.unpair(rc.knows(self.headers.get("X-Duplio")))
+                    self._reply(200)
+                    return
                 if self._is("/have"):
                     files = [(str(n), int(s), int(t)) for n, s, t in data["files"]]
-                    self._reply(200, json.dumps({"have": already(rc.folder, files)}).encode(), "application/json")
+                    where = rc.folders() if data.get("all") else [rc.where(data.get("to"))]
+                    self._reply(200, json.dumps({"have": already(where, files)}).encode(), "application/json")
+                    return
+                if self._is("/same"):
+                    files = [(int(s), str(h).lower()) for s, h in data["files"]]
+                    self._reply(200, json.dumps({"same": same(rc.folders(), files, rc._busy)}).encode(),
+                                "application/json")
+                    return
+                if self._is("/taken"):
+                    self._reply(200 if rc._taken(str(data["id"])) else 404)
                     return
                 path = next((p for p in rc.folders() if folder_id(p) == data["id"]), None)
             except ConnectionError:
                 return
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, AttributeError) as e:
+                rc._note(self.client_address[0], f"непонятная просьба {self.path[:20]!r} ({type(e).__name__}: {str(e)[:120]})")
                 self._reply(400)
                 return
             if path is None:
@@ -366,7 +712,7 @@ def _handler(rc):
             if not re.fullmatch(r"\d{1,15}", size):
                 self._reply(411)
                 return
-            size, folder = int(size), rc.folder
+            size, folder = int(size), rc.where(self.headers.get("X-To"))
             total = self.headers.get("X-Total", "")
             total = int(total) if re.fullmatch(r"\d{1,6}", total) else 1
             name = clean_name(unquote(self.headers.get("X-Name", "")))
@@ -392,7 +738,7 @@ def _handler(rc):
                     os.utime(part, (ms / 1000, ms / 1000))
                 except (ValueError, OSError, OverflowError):
                     pass                                   # без даты файл всё равно целый
-                path = place(part, folder, name)
+                path = place(part, rc.place_for(folder, name), name)
                 rc.on_file(path, size)               # раньше _end: пачка не закончится без этого файла
                 got = size
             except OSError as e:

@@ -11,6 +11,7 @@ import logging
 import logging.handlers
 import os
 import platform
+import re
 import sys
 import threading
 
@@ -19,6 +20,8 @@ FILE = "duplio.log"
 MAX_BYTES = 1_000_000
 BACKUPS = 2
 CRASH_FILE = "crash.log"
+PHONE_FILE = "phone.log"         # журнал приложения с телефона: присылает оно само
+_phone_lock = threading.Lock()
 # признаки настоящего вылета; исключения Windows, которые программа пережила (COM и т. п.), faulthandler тоже пишет
 FATAL = ("access violation", "stack overflow", "Fatal Python error", "Segmentation fault")
 
@@ -78,6 +81,23 @@ def setup(version="", folder=None):
     except Exception:
         pass
     return True
+
+
+def phone(name, text):
+    """Журнал приложения на телефоне → phone.log. Его ошибки — ещё и строкой в наш журнал, чтобы не пропустить."""
+    text = "".join(ch if ch.isprintable() or ch == "\n" else " " for ch in text)
+    where = os.path.join(DIR, PHONE_FILE)
+    try:
+        with _phone_lock:
+            if os.path.exists(where) and os.path.getsize(where) > MAX_BYTES:
+                os.replace(where, where + ".1")
+            with open(where, "a", encoding="utf-8") as f:
+                f.write("".join(f"{name}  {line}\n" for line in text.splitlines() if line.strip()))
+    except OSError as e:
+        log.warning("Журнал телефона не записался: %s", e)
+    bad = [line for line in text.splitlines() if re.match(r"\d{4}-\d\d-\d\d [\d:]{8} E ", line)]
+    for line in bad[:5]:
+        log.warning("На телефоне (%s) ошибка, подробности — в %s: %s", name, PHONE_FILE, line[:300])
 
 
 def _crash_trap():

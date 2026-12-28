@@ -76,6 +76,8 @@ cfg = settings.load()
 cfg["theme"] = mode
 cfg["load"] = "fast"
 w = app.MainWindow(cfg)
+w.setMinimumSize(1040 + app.Rail.W, 700)      # как на обычном экране: у offscreen он всего 800 точек
+w.resize(1420, 880)
 w.show()
 c = w.convert
 w.tabs.setCurrentWidget(c)
@@ -160,19 +162,24 @@ def layout_problems():
 
 pump(0.6)
 
+# ---------- начало вкладки
+from e2e_isolate import start_problems  # noqa: E402
+check(not start_problems(c), f"начало — по центру: {start_problems(c)}")
+shot("qt_convert_begin.png")
+w.resize(w.minimumSize())
+pump(0.3)
+check(not start_problems(c), f"и в окне минимального размера: {start_problems(c)}")
+w.resize(1420, 880)
+c.show_work()
+pump(0.2)
+
 # ---------- начальное состояние
 tabs = [w.tabs.tabText(i) for i in range(w.tabs.count())]
 check(tabs == ["Дубликаты", "Сжатие", "Конвертация", "Метаданные", "Скачать", "С телефона",
                 "Настройки"], f"вкладки: {tabs}")
 check(c.btn_start.text() == "Посмотреть файлы" and c.btn_replace.text() == "Заменить оригиналы"
       and not c.btn_replace.isEnabled(), "кнопки до подготовки: сначала — посмотреть файлы")
-from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QToolTip  # noqa: E402
-QTest.mouseClick(c.btn_replace, Qt.LeftButton)
-pump(0.3)
-check(QToolTip.isVisible() and QToolTip.text() == "Сначала нажми «Посмотреть файлы» — пока делать нечего.",
-      f"щелчок по недоступной кнопке объясняет почему: {QToolTip.text()!r}")
-QToolTip.hideText()
+check(not c.btn_replace.isVisible(), "заменять ещё нечего — кнопки замены нет")
 why_replace = c.btn_replace.property(ui_util.WHY)
 check(f"«{c.btn_start.text()}»" in why_replace,
       f"причина у серой «Заменить» называет кнопку как на экране: {why_replace!r}, кнопка «{c.btn_start.text()}»")
@@ -216,6 +223,8 @@ def ink_count(widget):
     """Сколько точек букв (заметно отличаются по яркости от фона в углу)."""
     img = widget.grab().toImage()
     bg = img.pixelColor(0, 0)
+    if bg.alpha() == 0:                      # фон прозрачный: буквы — по непрозрачности, иначе чёрное на «чёрном»
+        return sum(img.pixelColor(x, y).alpha() > 128 for y in range(img.height()) for x in range(img.width()))
     return sum(abs(img.pixelColor(x, y).lightness() - bg.lightness()) > 60
                for y in range(img.height()) for x in range(img.width()))
 
@@ -331,7 +340,7 @@ header = [c.tree.headerItem().text(i) for i in range(c.tree.columnCount())]
 check(header == ["Взять", "Файл", "Станет", "Было", "Стало", "Как", "Где лежит"], f"столбцы: {header}")
 check(c.btn_replace.text() == "Заменить 2 файла" and c.btn_replace.isEnabled(),
       f"на кнопке без «освободится»: «{c.btn_replace.text()}»")
-check("освободится" not in c.status.text() and c.step_text.text().startswith("Готово за"), c.step_text.text())
+check("освободится" not in c.status.text() and c.step_text.text() == "Готово: 2 файла", c.step_text.text())
 check(w.windowTitle() == "Duplio", "после подготовки заголовок обычный: " + w.windowTitle())
 
 # Сравнение справа: кадры обоих файлов, под ними — чем проверено.
@@ -341,8 +350,7 @@ wait(lambda: c.pic_old.img is not None and c.pic_new.img is not None, 20)
 pump(0.3)
 check(c.pic_old.img is not None and c.pic_new.img is not None and c.pic_old.img.size() == c.pic_new.img.size(),
       "кадры «было» и «стало» загружены, одного размера")
-check(ink_share(c.pic_old) > 0.3 and ink_share(c.pic_new) > 0.3,
-      f"на превью есть изображение ({ink_share(c.pic_old):.2f}, {ink_share(c.pic_new):.2f})")
+check(ink_share(c.slide) > 0.3, f"на превью есть изображение ({ink_share(c.slide):.2f})")
 same = c.pic_old.img.convertToFormat(c.pic_new.img.format()) == c.pic_new.img
 check(same, "кадр нового файла совпадает с кадром оригинала точка в точку")
 check(c.cmp_sizes.text().startswith("MOV ") and " → MP4 " in c.cmp_sizes.text(), "размеры: " + c.cmp_sizes.text())
@@ -351,7 +359,13 @@ other = c.items[clip]                                   # выделенная �
 ink = cell_ink(other, 5)
 check(ink is not None and near(ink, w.colors["keep"]), f"«без пересжатия» — зелёным ({ink}, ждали {w.colors['keep']})")
 ink1 = cell_ink(other, 2)
-check(ink1 is not None and near(ink1, w.colors["text"]), f"новое имя — обычным цветом ({ink1})")
+
+
+# Край букв сглажен к фону — точного цвета нет. Но обычный текст почти серый, а «хорошо» и «внимание» — с оттенком;
+# и свой цвет столбцу не задан.
+q_ = QColor(ink1)
+check(ink1 is not None and max(q_.red(), q_.green(), q_.blue()) - min(q_.red(), q_.green(), q_.blue()) <= 12
+      and other.data(2, Qt.ForegroundRole) is None, f"новое имя — обычным цветом ({ink1})")
 check(it.toolTip(2) == targets_now[mov1], "у нового имени — подсказка с полным путём")
 shot("qt_convert_ready.png")
 check(not layout_problems(), f"ничего не обрезано и не сплющено: {layout_problems()}")
@@ -424,7 +438,7 @@ def drag(paths):
 w.tabs.setCurrentWidget(c)
 said = drag([live, mjpeg])
 check(said == "Отпусти — конвертирую только 2 файла" and c.drop_files == [live, mjpeg]
-      and c.files_note.text() == "Перетащено: 2 файла", f"файлы на «Конвертацию»: {said!r}")
+      and c.files_note.text() == "Выбрано: 2 файла", f"файлы на «Конвертацию»: {said!r}")
 said = drag([p("Камера")])
 check(said == "Отпусти — подставлю папку «Камера» в «Конвертацию»" and c.folder.text() == p("Камера")
       and c.drop_files is None, f"папка на «Конвертацию»: {said!r}")
@@ -504,7 +518,7 @@ def inside(widget):
     return widget.isVisible() and tl.x() >= 0 and tl.y() >= 0 and br.x() < w.width() and br.y() < w.height()
 
 
-for name, wd in (("Подготовить", c.btn_start), ("Остановить", c.btn_stop), ("Заменить", c.btn_replace)):
+for name, wd in (("Подготовить", c.btn_start), ("Заменить", c.btn_replace)):
     check(inside(wd), f"кнопка «{name}» видна в окне минимального размера")
 check(c.minimumSizeHint().height() <= c.height(),
       f"вкладке хватает высоты: минимум {c.minimumSizeHint().height()} при {c.height()}")

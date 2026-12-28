@@ -1,10 +1,13 @@
 """Приём с телефона: настоящий сервер на 127.0.0.1 и настоящие запросы, как шлёт телефон."""
 
+import ctypes
+import hashlib
 import http.client
 import json
 import os
 import shutil
 import socket
+import ssl
 import sys
 import tempfile
 import threading
@@ -15,8 +18,21 @@ from urllib.parse import quote
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import phonecore  # noqa: E402
 import qrcore  # noqa: E402
+import securecore  # noqa: E402
 
 PAGE = os.path.join(os.path.dirname(__file__), "..", "phone", "page.html")
+
+
+def free_port():
+    """Порт, свободный и для приёма, и для поиска: часть UDP-портов Windows держит для себя."""
+    while True:
+        with socket.socket() as t, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+            t.bind(("127.0.0.1", 0))
+            try:
+                u.bind(t.getsockname())
+                return t.getsockname()[1]
+            except OSError:
+                pass
 
 
 class Qr(unittest.TestCase):
@@ -61,23 +77,48 @@ class Qr(unittest.TestCase):
         self.assertEqual(bytes(int(bits[12 + 8 * i:20 + 8 * i], 2) for i in range(n)).decode(), text)
 
 
+ME, MINE = "00112233445566ff", "ab" * 32          # подключённый телефон и его ключ
+
+
+class Tls(http.client.HTTPSConnection):
+    """Соединение, как у приложения: сертификат — любой, а какой именно — в cert."""
+
+    def __init__(self, port):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        super().__init__("127.0.0.1", port, timeout=20, context=ctx)
+        self.connect()
+        self.cert = hashlib.sha256(self.sock.getpeercert(True)).hexdigest()
+
+
 class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.keys = tempfile.mkdtemp(prefix="phone_key_")
+        cls.addClassCleanup(shutil.rmtree, cls.keys, True)
+
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="phone_test_")
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.to = os.path.join(self.dir, "С телефона")
         self.apk = os.path.join(self.dir, "a.apk")
-        self.rc = phonecore.Receiver(self.to, PAGE, self.apk)
-        self.rc.token = "abcdefghijklmnop"
+        self.rc = phonecore.Receiver(self.to, PAGE, self.apk, secret=os.path.join(self.keys, "k.pem"))
+        self.rc.token = "abcdefg"
+        self.rc.phones = [{"id": ME, "name": "Мой", "secret": MINE, "added": 0}]
         self.got = []
         self.rc.on_file = lambda p, s: self.got.append((os.path.basename(p), s))
-        self.rc.start("127.0.0.1", 0)
+        self.rc.start("127.0.0.1", free_port())
         self.addCleanup(self.rc.stop)
 
     def ask(self, method, path=None, body=None, **head):
-        c = http.client.HTTPConnection("127.0.0.1", self.rc.port, timeout=20)
+        """Просьба приложения. Путь со страницы (/код…) — обычным HTTP, как браузер."""
+        path = path or "/app"
+        app = path.startswith("/app") or path == "/pair"
+        c = Tls(self.rc.port) if app else http.client.HTTPConnection("127.0.0.1", self.rc.port, timeout=20)
+        if app:
+            head = {"X-Duplio": f"{ME}.{MINE}"} | head
         try:
-            c.request(method, path or "/" + self.rc.token, body, {k.replace("_", "-"): v for k, v in head.items()})
+            c.request(method, path, body, {k.replace("_", "-"): v for k, v in head.items()})
             r = c.getresponse()
             return r.status, r.read()
         finally:
@@ -95,9 +136,11 @@ class Base(unittest.TestCase):
 
     def half(self, size=5_000_000, sent=1000):
         """Телефон начал файл и замолчал."""
-        s = socket.create_connection(("127.0.0.1", self.rc.port))
+        c = Tls(self.rc.port)
+        s = c.sock
         self.addCleanup(s.close)
-        s.sendall(f"PUT /{self.rc.token} HTTP/1.1\r\nContent-Length: {size}\r\nX-Name: cut.jpg\r\n\r\n".encode() + b"x" * sent)
+        s.sendall(f"PUT /app HTTP/1.1\r\nX-Duplio: {ME}.{MINE}\r\nContent-Length: {size}\r\nX-Name: cut.jpg\r\n\r\n".encode()
+                  + b"x" * sent)
         end = time.time() + 5
         while self.rc.state()[2] < sent and time.time() < end:
             time.sleep(0.01)
@@ -132,26 +175,53 @@ class Receive(Base):
         self.assertEqual(os.listdir(self.dir), ["С телефона"])
 
     def test_wrong_code_gets_nothing(self):
-        bad = "/abcdefghijklmnoX"
+        bad = "/abcdefX"
         self.assertEqual([self.put("a", b"1", path=p) for p in (bad, "/", bad + "/info")], [404] * 3)
         with open(self.apk, "wb") as f:
             f.write(b"apk")
         self.assertEqual([self.ask("GET", p)[0] for p in (bad, "/", bad + "/info", bad + "/Duplio.apk")], [404] * 4)
         self.assertEqual(self.files(), [])
 
+    def test_only_a_linked_phone_gets_in(self):
+        for who in ("", ME, f"{ME}.", f"{ME}.{'cd' * 32}", f"ffffffffffffffff.{MINE}", "ffffffffffffffff.", f".{MINE}", "."):
+            self.assertEqual([self.ask(m, "/app" + t, b"{}", **{"X-Duplio": who})[0] for m, t in (
+                ("PUT", ""), ("GET", "/info"), ("GET", "/Duplio.apk"), ("POST", "/have"), ("POST", "/same"),
+                ("POST", "/bye"))], [404] * 6, who)
+        self.assertEqual((self.files(), len(self.rc.phones)), ([], 1))
+        self.rc.unpair(ME)                                                    # отключили — сразу чужой
+        self.assertEqual(self.ask("GET", "/app/info")[0], 404)
+
+    def test_nothing_but_the_page_without_encryption(self):
+        page = "/" + self.rc.token
+        head = {"X-Duplio": f"{ME}.{MINE}"}
+        plain = lambda: [self.ask(m, page + t, b"{}", **head)[0] for m, t in (                    # noqa: E731
+            ("GET", ""), ("GET", "/info"), ("PUT", ""), ("POST", "/have"), ("POST", "/same"), ("POST", "/taken"))]
+        self.assertEqual(plain(), [200, 404, 404, 404, 404, 404])
+        self.assertIn("WEB=''", self.ask("GET", page)[1].decode())
+        c = http.client.HTTPConnection("127.0.0.1", self.rc.port, timeout=5)                     # путь приложения без TLS
+        c.request("GET", "/app/info", headers=head)
+        self.assertEqual(c.getresponse().status, 404)
+        c.close()
+        self.rc.browser = True                                                # человек разрешил приём со страницы
+        self.assertEqual(plain(), [200, 200, 200, 404, 404, 404])
+        self.assertIn("WEB='1'", self.ask("GET", page)[1].decode())
+
     def test_page_info_and_app(self):
-        code, page = self.ask("GET")
+        page_at = "/" + self.rc.token
+        code, page = self.ask("GET", page_at)
         self.assertEqual(code, 200)
         self.assertIn("LANG='ru',APK=''", page.decode())              # приложения нет — кнопки «Установить» тоже
-        self.assertEqual(self.ask("GET", f"/{self.rc.token}/Duplio.apk")[0], 404)
+        self.assertEqual(self.ask("GET", f"/app/Duplio.apk")[0], 404)
         with open(self.apk, "wb") as f:
             f.write(b"apk")
-        self.assertIn("APK='1'", self.ask("GET")[1].decode())
-        self.assertEqual(self.ask("GET", f"/{self.rc.token}/Duplio.apk"), (200, b"apk"))
+        self.assertIn("APK='1'", self.ask("GET", page_at)[1].decode())
+        self.assertEqual(self.ask("GET", f"/app/Duplio.apk"), (200, b"apk"))
         self.rc.apk_version = 7
         other = os.path.join(self.dir, "другая")
         self.rc.folders = lambda: [self.to, other]
-        info = json.loads(self.ask("GET", f"/{self.rc.token}/info")[1])
+        info = json.loads(self.ask("GET", f"/app/info")[1])
+        new = {k: info.pop(k) for k in ("v", "pc", "name", "out", "sort")}
+        self.assertEqual(new, {"v": 4, "sort": False, "pc": phonecore.pc_id(), "name": socket.gethostname(), "out": []})
         self.assertEqual(info, {"dest": "С телефона", "id": phonecore.folder_id(self.to), "app": 7, "folders": [
             {"id": phonecore.folder_id(self.to), "name": "С телефона"}, {"id": phonecore.folder_id(other), "name": "другая"}]})
         self.assertNotIn(os.path.basename(self.dir), json.dumps(info))       # полный путь телефону не говорим
@@ -196,7 +266,7 @@ class Receive(Base):
         for n in (".duplio-0123456789abcdef.part", ".duplio-notes.part"):
             with open(os.path.join(self.to, n), "w"):
                 pass
-        self.rc.start("127.0.0.1", 0)
+        self.rc.start("127.0.0.1", free_port())
         self.assertEqual(self.files(), [".duplio-notes.part", "a.part"])
 
     def test_busy_port_is_not_shared(self):
@@ -212,7 +282,7 @@ class Phone(Base):
 
     def post(self, tail, body):
         body = body if isinstance(body, bytes) else json.dumps(body).encode()
-        return self.ask("POST", f"/{self.rc.token}/{tail}", body)
+        return self.ask("POST", f"/app/{tail}", body)
 
     def have(self, *files):
         code, body = self.post("have", {"files": files})
@@ -235,17 +305,86 @@ class Phone(Base):
         self.assertEqual(self.post("dest", {"id": phonecore.folder_id(other)})[0], 200)
         self.assertEqual((self.rc.folder, seen), (other, [other]))
 
+    def test_each_phone_has_its_own_folder(self):
+        other = os.path.join(self.dir, "другая")
+        self.rc.folders = lambda: [self.to, other]
+        for name, to in (("a", phonecore.folder_id(other)), ("b", "нет такой".encode().hex()), ("c", None)):
+            head = {"X_Name": name, "X_Mtime": "1500000000000"} | ({"X_To": to} if to else {})
+            self.assertEqual(self.ask("PUT", None, b"1", **head)[0], 200)
+        self.assertEqual((os.listdir(other), self.files(), self.rc.folder), (["a"], ["b", "c"], self.to))
+        files = [["a", 1, 1500000000000], ["b", 1, 1500000000000]]
+        ask = lambda **k: json.loads(self.post("have", {"files": files, **k})[1])["have"]     # noqa: E731
+        self.assertEqual([ask(), ask(to=phonecore.folder_id(other)), ask(all=True)], [[1], [0], [0, 1]])
+
+    def test_same_means_every_byte(self):
+        """По этому ответу снимок убирают с телефона: похожий — не такой же."""
+        good, spoiled = os.urandom(2_500_000), bytearray(os.urandom(2_500_000))
+        self.put("a.jpg", good)
+        self.put("b.jpg", bytes(spoiled))
+        was = bytes(spoiled)
+        spoiled[1_700_000] ^= 1
+        path = os.path.join(self.to, "b.jpg")
+        with open(path, "wb") as f:                                           # на компьютере испортился один бит
+            f.write(spoiled)
+        os.utime(path, (1500000000.123, 1500000000.123))                      # имя, размер и дата — прежние
+        self.assertEqual(self.have(["b.jpg", len(was), 1500000000123]), [0])
+        files = [[len(d), hashlib.sha256(d).hexdigest()] for d in (was, good, good[:-1])]
+        self.assertEqual(json.loads(self.post("same", {"files": files})[1]), {"same": [1]})
+
+    def test_same_looks_in_all_known_folders_but_not_in_the_cloud(self):
+        other = os.path.join(self.dir, "другая")
+        os.mkdir(other)
+        self.rc.folders = lambda: [self.to, other]
+        with open(os.path.join(other, "x"), "wb") as f:
+            f.write(b"123")
+        files = {"files": [[3, hashlib.sha256(b"123").hexdigest()]]}
+        self.assertEqual(json.loads(self.post("same", files)[1]), {"same": [0]})
+        ctypes.windll.kernel32.SetFileAttributesW(os.path.join(other, "x"), 0x1000)       # «только в облаке»
+        self.assertEqual(json.loads(self.post("same", files)[1]), {"same": []})
+
+    def test_files_for_the_phone(self):
+        src, taken = os.path.join(self.dir, "Отпуск 😀.mp4"), []
+        data = os.urandom(3_000_000)
+        with open(src, "wb") as f:
+            f.write(data)
+        os.utime(src, (1500000000, 1500000000))
+        self.rc.on_taken = taken.append
+        self.rc.send_out([src, src, self.dir, src + ".нет"])
+        out = json.loads(self.ask("GET", f"/app/info")[1])["out"]
+        self.assertEqual([(o["name"], o["size"], o["ms"]) for o in out], [("Отпуск 😀.mp4", 3_000_000, 1500000000000)])
+        key = out[0]["id"]
+        self.assertEqual(self.ask("GET", f"/app/out/{key}"), (200, data))
+        self.assertEqual(self.ask("GET", f"/abcdefX/out/{key}")[0], 404)
+        self.assertEqual(self.ask("GET", f"/app/out/0123456789abcdef")[0], 404)
+        self.assertEqual((len(self.rc.out()), taken), (1, []))                # отдали — ещё не значит, что сохранил
+        self.assertEqual([self.post("taken", {"id": key})[0] for _ in range(2)], [200, 404])
+        self.assertEqual((self.rc.out(), taken, os.path.exists(src)), ([], [src], True))
+        self.rc.send_out([src])
+        os.remove(src)
+        self.assertEqual(self.rc.out(), [])
+
+    def test_computer_does_not_fall_asleep(self):
+        calls, real = [], phonecore.stay_awake
+        phonecore.stay_awake = lambda: calls.append(1)
+        self.addCleanup(setattr, phonecore, "stay_awake", real)
+        self.put("a", b"1" * 3_000_000)
+        self.assertEqual(len(calls), 1)                                       # раз в 20 с, а не на каждый кусок
+        self.rc._awake -= phonecore.AWAKE_EVERY + 1
+        self.put("b", b"1")
+        self.assertEqual(len(calls), 2)
+
     def test_rubbish_is_refused(self):
         for body in (b"", b"[", b"[]", b"{}", b'{"files": 5}', b'{"files": [["a"]]}', b"\xff"):
-            self.assertEqual(self.post("have", body)[0], 400, body)
-        self.assertEqual(self.ask("POST", "/abcdefghijklmnoX/have", b"{}")[0], 404)
-        self.assertEqual(self.ask("POST", f"/{self.rc.token}/have", b"", Content_Length="999999999")[0], 413)
+            self.assertEqual([self.post(t, body)[0] for t in ("have", "same")], [400, 400], body)
+        self.assertEqual(self.post("taken", b"[]")[0], 400)
+        self.assertEqual(self.ask("POST", "/abcdefX/have", b"{}")[0], 404)
+        self.assertEqual(self.ask("POST", "/app/have", b"", Content_Length="999999999")[0], 413)
 
-    def find(self, token, nonce="0123456789abcdef"):
+    def find(self, key, nonce="0123456789abcdef", me=ME):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.settimeout(1)
             for _ in range(3):                                               # поток ответа мог ещё не подняться
-                s.sendto(f"duplio?1 {nonce} {phonecore.seal(token, 'find ' + nonce)}".encode(), ("127.0.0.1", self.rc.port))
+                s.sendto(f"duplio?2 {me} {nonce} {securecore.seal(key, 'find ' + nonce)}".encode(), ("127.0.0.1", self.rc.port))
                 try:
                     return s.recvfrom(512)[0].decode()
                 except OSError:
@@ -254,18 +393,47 @@ class Phone(Base):
 
     def test_answers_only_to_its_own_phone(self):
         here = f"0123456789abcdef 127.0.0.1 {self.rc.port}"
-        reply = self.find(self.rc.token)
-        self.assertEqual(reply, f"duplio!1 {here} {phonecore.seal(self.rc.token, 'here ' + here)}")
-        self.assertNotIn(self.rc.token, reply)
-        self.assertEqual(self.find("abcdefghijklmnoX"), "")
+        reply = self.find(MINE)
+        self.assertEqual(reply, f"duplio!2 {here} {securecore.seal(MINE, 'here ' + here)}")
+        self.assertNotIn(MINE, reply)
+        self.assertEqual((self.find("cd" * 32), self.find("", me="ffffffffffffffff")), ("", ""))
+
+    def test_says_only_that_it_is_here(self):
+        """Телефон с чужим кодом узнаёт одно: Duplio рядом есть. Ни имени, ни адреса, ни кода."""
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(3)
+            s.sendto(b"duplio?0 0123456789abcdef", ("127.0.0.1", self.rc.port))
+            self.assertEqual(s.recvfrom(512)[0], b"duplio!0 0123456789abcdef")
+
+    def test_log_tells_who_knocked(self):
+        with self.assertLogs(phonecore.log, "INFO") as got:
+            self.assertEqual(self.find("zz" * 32), "")
+            self.ask("GET", "/app/info")
+            for path in ("/zzzzzzz", "/zzzzzzz"):
+                c = http.client.HTTPConnection("127.0.0.1", self.rc.port, timeout=5)
+                c.request("GET", path)
+                c.getresponse().read()
+                c.close()
+        said = [r.getMessage() for r in got.records]
+        self.assertEqual(sorted(x.split(" — ")[1] for x in said if "127.0.0.1" in x),
+                         ["ищет по сети, не подключён", "код страницы чужой", "на связи"])
+        self.assertFalse([x for x in said if any(k in x for k in (self.rc.token, "zzz", ME, MINE))], "ни кода, ни ключа")
+
+    def test_browser_icon_is_not_a_stranger(self):
+        """Значок браузер просит сам, без кода: в журнале это не «чужой код»."""
+        with self.assertNoLogs(phonecore.log, "INFO"):
+            c = http.client.HTTPConnection("127.0.0.1", self.rc.port, timeout=5)
+            c.request("GET", "/favicon.ico")
+            self.assertEqual(c.getresponse().status, 404)
+            c.close()
 
     def test_silent_after_stop(self):
         port = self.rc.port
-        self.assertTrue(self.find(self.rc.token))
+        self.assertTrue(self.find(MINE))
         self.rc.start("127.0.0.1", port)                                       # выкл → вкл
         self.assertEqual(self.rc.port, port)
         time.sleep(0.5)                                                      # прежний поток точно ушёл — отвечает новый
-        self.assertTrue(self.find(self.rc.token))
+        self.assertTrue(self.find(MINE))
         self.rc.stop()
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.bind(("127.0.0.1", port))                                      # порт свободен
@@ -302,7 +470,119 @@ class Network(unittest.TestCase):
     def test_token_fits_the_code_and_the_app(self):
         t = phonecore.new_token()
         self.assertRegex(t, phonecore.TOKEN)
-        qrcore.matrix(f"http://255.255.255.255:65535/{t}")
+        text = f"http://255.255.255.255:65535/{t}#{phonecore.new_key()}"
+        self.assertLessEqual(len(text), 53)
+        qrcore.matrix(text)
+
+
+class Link(Base):
+    """Подключение: одноразовый ключ из QR-кода, отпечаток сертификата, ключ телефона."""
+
+    def ask_pair(self, key=None, cert=None, join=True, phone="aabbccddeeff0011", name="Galaxy", said=None):
+        c, n = Tls(self.rc.port), "0f" * 16
+        mark = securecore.seal(self.rc.key if key is None else key, f"phone {phone} {n} {int(join)} {cert or c.cert}")
+        try:
+            c.request("POST", "/pair", json.dumps({"id": phone, "n": n, "name": name, "join": join if said is None else said,
+                                                   "m": mark}))
+            r = c.getresponse()
+            return r.status, json.loads(r.read()), c.cert, n
+        finally:
+            c.close()
+
+    def test_link_and_send(self):
+        key, calls = self.rc.key, []
+        self.rc.on_pair = lambda: calls.append(1)
+        code, got, cert, n = self.ask_pair()
+        self.assertEqual((code, calls, cert), (200, [1], self.rc.cert))
+        self.assertEqual(got["m"], securecore.seal(key, f"pc aabbccddeeff0011 {n} {got['secret']} {cert}"))
+        self.assertEqual([p["name"] for p in self.rc.phones], ["Мой", "Galaxy"])
+        head = {"X-Duplio": "aabbccddeeff0011." + got["secret"]}
+        self.assertEqual(self.ask("PUT", None, b"1", X_Name="a", **head)[0], 200)
+        self.assertEqual(self.files(), ["a"])
+
+    def test_key_works_once(self):
+        key = self.rc.key
+        self.assertEqual(self.ask_pair()[0], 200)
+        self.assertNotEqual(self.rc.key, key)
+        self.assertEqual(self.ask_pair(key=key, phone="aabbccddeeff0022")[0], 404)
+        self.assertEqual(len(self.rc.phones), 2)
+
+    def test_looking_first_changes_nothing(self):
+        """Телефон сначала спрашивает имя — «Это твой компьютер?» — и только потом подключается."""
+        key = self.rc.key
+        code, got, _, _ = self.ask_pair(join=False)
+        self.assertEqual((code, got["name"], got["secret"], self.rc.key, len(self.rc.phones)),
+                         (200, socket.gethostname(), "", key, 1))
+        self.assertEqual(self.ask_pair(join=False, said=True)[0], 404)         # вопрос не выдать за подключение
+
+    def test_man_in_the_middle_and_strangers(self):
+        self.assertEqual(self.ask_pair(key="не тот")[0], 404)
+        self.assertEqual(self.ask_pair(key="")[0], 404)
+        self.assertEqual(self.ask_pair(cert="0" * 64)[0], 404)                 # телефон видел другой сертификат
+        for body in (b"", b"[]", b"{}", b'{"id": 5, "n": 1, "m": 2}', b"\xff"):
+            self.assertEqual(self.ask("POST", "/pair", body)[0], 400 if len(body) < 3 or body == b"\xff" else 404, body)
+        self.assertEqual(self.ask("POST", "/pair", b"x" * 5000)[0], 413)
+        self.assertEqual(len(self.rc.phones), 1)
+
+    def test_same_phone_again_takes_its_place(self):
+        a = self.ask_pair(name="Старое")[1]["secret"]
+        b = self.ask_pair(name="Новое")[1]["secret"]
+        self.assertEqual([(p["name"], p["secret"]) for p in self.rc.phones[1:]], [("Новое", b)])
+        self.assertNotEqual(a, b)
+
+    def test_phone_leaves_by_itself(self):
+        other = {"id": "aabbccddeeff0033", "name": "x", "secret": "cd" * 32, "added": 0}
+        self.rc.phones.append(other)
+        self.assertEqual(self.ask("POST", "/app/bye", b"{}")[0], 200)
+        self.assertEqual(self.rc.phones, [other])
+
+    def test_link_outlives_restart(self):
+        """Компьютер перезапустили, адрес и порт другие — сертификат тот же, телефон свой."""
+        again = phonecore.Receiver(self.to, PAGE, secret=self.rc.secret)
+        again.token, again.phones = self.rc.token, json.loads(json.dumps(self.rc.phones))
+        self.addCleanup(again.stop)
+        cert = self.rc.cert
+        self.rc.stop()
+        again.start("127.0.0.1", free_port())
+        self.rc = again
+        self.assertEqual((again.cert, self.ask("GET", "/app/info")[0]), (cert, 200))
+
+    def test_broken_key_file_is_replaced(self):
+        path = os.path.join(self.dir, "x", "k.pem")
+        first = securecore.identity(path)[1]
+        self.assertEqual(securecore.identity(path)[1], first)
+        with open(path, "w") as f:
+            f.write("мусор")
+        self.assertNotEqual(securecore.identity(path)[1], first)
+        self.assertEqual(os.listdir(os.path.dirname(path)), ["k.pem"])
+
+    def test_silent_guest_does_not_block_others(self):
+        with socket.create_connection(("127.0.0.1", self.rc.port)):            # подключился и молчит
+            t = time.time()
+            self.assertEqual(self.ask("GET", "/app/info")[0], 200)
+            self.assertLess(time.time() - t, 2)
+
+
+class Sort(Base):
+    def test_by_kind(self):
+        self.put("до.jpg", b"0")
+        self.rc.sort = True
+        for n in ("a.JPG", "b.mp4", "c.mp3", "d.pdf", "e.zip", "f.apk", "g", "a.JPG"):
+            self.assertEqual(self.put(n, b"1"), 200)
+        got = sorted(os.path.relpath(os.path.join(r, f), self.to) for r, _, fs in os.walk(self.to) for f in fs)
+        self.assertEqual(got, sorted(["до.jpg", "Фото\\a.JPG", "Фото\\a (2).JPG", "Видео\\b.mp4", "Музыка\\c.mp3",
+                                      "Документы\\d.pdf", "Архивы\\e.zip", "Приложения\\f.apk", "Другое\\g"]))
+        self.rc.sort = False                                                  # выключили — разложенное всё равно узнаём
+        files = [["a.JPG", 1, 1500000000123], ["до.jpg", 1, 1500000000123], ["нет.jpg", 1, 1500000000123]]
+        self.assertEqual(json.loads(self.ask("POST", "/app/have", json.dumps({"files": files}))[1]), {"have": [0, 1]})
+        same = {"files": [[1, hashlib.sha256(b"1").hexdigest()]]}
+        self.assertEqual(json.loads(self.ask("POST", "/app/same", json.dumps(same))[1]), {"same": [0]})
+
+    def test_taken_name_is_not_a_reason_to_lose_a_file(self):
+        self.put("Фото", b"file")
+        self.rc.sort = True
+        self.assertEqual(self.put("a.jpg", b"1"), 200)
+        self.assertEqual(self.files(), ["a.jpg", "Фото"])
 
 
 if __name__ == "__main__":

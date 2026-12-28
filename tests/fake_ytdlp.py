@@ -64,8 +64,9 @@ had = os.path.exists(video if audio else final)
 if not had:
     for done in (0, 400, 1000):
         print(f"{MARK}downloading|{done}|1000|NA|200.0|{(1000 - done) // 200}|{title}", flush=True)
+    real = os.environ.get("FAKE_VIDEO")          # настоящий ролик — чтобы проверить картинку в строке
     with open(video, "wb") as f:
-        f.write(b"v" * 1000)
+        f.write(open(real, "rb").read() if real else b"v" * 1000)
 print(f"{MARK}finished|1000|1000|NA|NA|NA|{title}", flush=True)
 if audio:
     with open(final, "wb") as f:

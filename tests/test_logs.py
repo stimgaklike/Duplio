@@ -55,6 +55,17 @@ class Journal(unittest.TestCase):
         th.join()
         self.assertIn("Необработанная ошибка в потоке поиск", self.text())
 
+    def test_phone_journal(self):
+        logs.phone("S24", "2026-12-28 18:00:01 I запуск\n2026-12-28 18:00:02 E УПАЛО: беда\n    at a.b.C\x07\n")
+        with open(os.path.join(logs.DIR, logs.PHONE_FILE), encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual(text.splitlines(), ["S24  2026-12-28 18:00:01 I запуск", "S24  2026-12-28 18:00:02 E УПАЛО: беда",
+                                             "S24      at a.b.C "])
+        mine = self.text()
+        self.assertIn("На телефоне (S24) ошибка", mine, "ошибка телефона видна и в нашем журнале")
+        self.assertIn("УПАЛО: беда", mine)
+        self.assertNotIn("запуск\n", mine.split("На телефоне")[1], "а обычные записи его не засоряют")
+
     def test_size_is_capped(self):
         for i in range(30_000):
             logs.log.info("строка %d %s", i, "x" * 100)

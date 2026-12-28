@@ -26,21 +26,22 @@ button.acc{background:var(--acc);color:var(--on);border-color:var(--acc);font-we
 <main id=home><h1 data-t>На компьютер</h1><div class=muted><span data-t>Папка:</span> <span class=dest>…</span></div>
 <div id=app hidden><a class="pick main" id=opn><b data-t>Открыть в приложении</b></a>
 <a class=pick id=apk download=Duplio.apk><b data-t>Установить приложение</b></a><p class=muted data-t>Или без приложения:</p></div>
-<label class=pick id=dirl><b data-t>Папка с фото</b><span class=muted data-t>Обычно DCIM → Camera</span><input type=file id=dir webkitdirectory multiple></label>
-<label class=pick><b data-t>Файлы</b><input type=file id=any multiple></label>
+<div id=web><label class=pick id=dirl><b data-t>Папка с фото</b><span class=muted data-t>Обычно DCIM → Camera</span><input type=file id=dir webkitdirectory multiple></label>
+<label class=pick><b data-t>Файлы</b><input type=file id=any multiple></label></div>
+<p class=muted id=off hidden data-t>Файлы шлёт приложение: так они зашифрованы. Приём прямо со страницы включается в Duplio на компьютере.</p>
 <p class=muted id=msg></p></main>
 <section id=gal hidden><div id=top><button id=back data-t>Назад</button><div id=count></div><button id=all>Все</button></div><div id=days></div><div id=bar><button class=acc id=send></button></div></section>
 <main id=prog hidden><h1 id=pt></h1><div id=big>0 %</div><div class=track><div id=fill></div></div><div id=st class=muted></div>
 <p class=muted id=keep data-t>Не закрывай страницу и не гаси экран</p><div id=errs></div><p><button id=stop data-t>Стоп</button> <button class=acc id=more hidden data-t>Ещё</button></p></main>
 <script>
-const LANG='{{lang}}',APK='{{apk}}',EN={'На компьютер':'Send to computer','Папка:':'Folder:','Открыть в приложении':'Open in the app','Установить приложение':'Install the app','Или без приложения:':'Or without the app:','Папка с фото':'Photo folder','Обычно DCIM → Camera':'Usually DCIM → Camera','Файлы':'Files','Назад':'Back','Не закрывай страницу и не гаси экран':'Keep this page open and the screen on','Стоп':'Stop','Ещё':'Send more','КБ':'KB','МБ':'MB','ГБ':'GB','В этой папке нет файлов':'No files in this folder','Выбрать день':'Select day','Выбрано':'Selected','Всего':'Total','Снять':'Clear','Все':'All','Отправить':'Send','Зажми и веди':'Hold and drag','ошибка':'error','Отправляю':'Sending','из':'of','с':'s','мин':'min','связь оборвалась':'connection lost','Остановлено':'Stopped','Не всё отправлено':'Not everything was sent','Готово':'Done','за':'in'},t=s=>LANG=='en'&&EN[s]||s;
+const LANG='{{lang}}',APK='{{apk}}',WEB='{{web}}',EN={'На компьютер':'Send to computer','Папка:':'Folder:','Открыть в приложении':'Open in the app','Установить приложение':'Install the app','Или без приложения:':'Or without the app:','Папка с фото':'Photo folder','Обычно DCIM → Camera':'Usually DCIM → Camera','Файлы':'Files','Файлы шлёт приложение: так они зашифрованы. Приём прямо со страницы включается в Duplio на компьютере.':'The app sends the files, encrypted. Sending right from this page can be turned on in Duplio on the computer.','Назад':'Back','Не закрывай страницу и не гаси экран':'Keep this page open and the screen on','Стоп':'Stop','Ещё':'Send more','КБ':'KB','МБ':'MB','ГБ':'GB','В этой папке нет файлов':'No files in this folder','Выбрать день':'Select day','Выбрано':'Selected','Всего':'Total','Снять':'Clear','Все':'All','Отправить':'Send','Зажми и веди':'Hold and drag','ошибка':'error','Отправляю':'Sending','из':'of','с':'s','мин':'min','связь оборвалась':'connection lost','Остановлено':'Stopped','Не всё отправлено':'Not everything was sent','Готово':'Done','за':'in'},t=s=>LANG=='en'&&EN[s]||s;
 document.querySelectorAll('[data-t]').forEach(e=>e.textContent=t(e.textContent));
 const $=i=>document.getElementById(i),show=id=>{for(const s of['home','gal','prog'])$(s).hidden=s!=id;scrollTo(0,0)};
 let items=[],sel=new Set,cells=[];
 const size=n=>n<1e6?Math.max(1,Math.round(n/1e3))+' '+t('КБ'):n<1e9?(n/1e6).toFixed(n<1e7?1:0).replace('.',LANG=='en'?'.':',')+' '+t('МБ'):(n/1e9).toFixed(1).replace('.',LANG=='en'?'.':',')+' '+t('ГБ');
 async function info(){try{const r=await fetch(location.pathname+'/info');const j=await r.json();document.querySelectorAll('.dest').forEach(e=>e.textContent=j.dest)}catch(e){}}
-if(APK&&/Android/.test(navigator.userAgent)){$('app').hidden=false;$('apk').href=location.pathname+'/Duplio.apk';$('opn').href='intent://'+location.host+location.pathname+'#Intent;scheme=duplio;package=io.github.stimgaklike.duplio;end'}
-info();setInterval(()=>{if(!document.hidden)info()},4000);
+if(APK&&/Android/.test(navigator.userAgent)){$('app').hidden=false;$('apk').href=location.pathname+'/Duplio.apk';$('opn').href='intent://'+location.host+location.pathname+'?k='+location.hash.slice(1)+'#Intent;scheme=duplio;package=io.github.stimgaklike.duplio;end'}
+if(WEB){info();setInterval(()=>{if(!document.hidden)info()},4000)}else{$('web').hidden=true;$('off').hidden=false;document.querySelectorAll('.dest').forEach(e=>e.parentNode.hidden=true);document.querySelectorAll('#app .muted').forEach(e=>e.hidden=true)}
 const pic=/\.(jpe?g|png|gif|webp|heic|heif|avif|bmp|dng)$/i,vid=/\.(mp4|mov|m4v|3gp|webm|mkv)$/i;
 function open_(files){items=[...files].filter(f=>!/(^|\/)\./.test(f.webkitRelativePath||f.name)).sort((a,b)=>b.lastModified-a.lastModified);sel.clear();
  if(!items.length){$('msg').textContent=t('В этой папке нет файлов');return}$('msg').textContent='';build();show('gal')}

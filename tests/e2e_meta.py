@@ -89,6 +89,8 @@ cfg = settings.load()
 cfg["theme"] = mode
 cfg["load"] = "fast"
 w = app.MainWindow(cfg)
+w.setMinimumSize(1040 + app.Rail.W, 700)      # как на обычном экране: у offscreen он всего 800 точек
+w.resize(1420, 880)
 w.show()
 m = w.meta
 w.tabs.setCurrentWidget(m)
@@ -178,6 +180,17 @@ def picture_ink(pic):
     return sum(img.pixelColor(int(x * dpr), int(y * dpr)) != bg for x, y in pts) / max(1, len(pts)), s
 
 
+def tree_problems():
+    """Столбцы целиком в списке, картинки соседних строк не слиплись."""
+    bad = []
+    if m.tree.horizontalScrollBar().maximum() > 0:
+        bad.append(f"список прокручивается вбок на {m.tree.horizontalScrollBar().maximum()}")
+    row = m.tree.visualItemRect(m.tree.topLevelItem(0)).height()
+    if row < m.tree.iconSize().height() + 6:
+        bad.append(f"строка {row} при картинке {m.tree.iconSize().height()}")
+    return bad
+
+
 def layout_problems():
     from PySide6.QtWidgets import QCheckBox, QLabel, QLineEdit, QPushButton
     bad = []
@@ -206,38 +219,65 @@ def layout_problems():
 
 pump(0.6)
 
+# ---------- начало вкладки
+from e2e_isolate import start_problems  # noqa: E402
+check(not start_problems(m), f"начало — по центру: {start_problems(m)}")
+shot("qt_meta_begin.png")
+w.resize(w.minimumSize())
+pump(0.3)
+check(not start_problems(m), f"и в окне минимального размера: {start_problems(m)}")
+w.resize(1420, 880)
+m.show_work()
+pump(0.2)
+
 # ---------- начальное состояние
 check(m.preset() == "all" and all(c.isChecked() for c in m.checks.values()), "по умолчанию «Всё» — все галочки")
-check(face(m.preset_btns["all"]) == w.colors["accent"] and face(m.preset_btns["place"]) != w.colors["accent"],
-      f"выбранный набор выделен ({face(m.preset_btns['all'])})")
-check(m.output() == "replace" and not m.copies.isVisible() and m.output_note.isVisible(),
+check(m.what_btn.text() == "Убрать всё" and not m.what_popup.isVisible(), f"кнопка говорит, что уберётся: {m.what_btn.text()}")
+check(m.output() == "replace" and not m.copies.isVisible() and m.out_btn.text() == "Заменить оригиналы",
       "по умолчанию — замена оригиналов, поле папки копий скрыто")
-check(m.btn_go.text() == "Убрать из отмеченных файлов" and not m.btn_go.isEnabled(), "главная кнопка неактивна")
+check(not any(x.isVisible() for x in (m.btn_go, m.side, m.btn_mark_all, m.btn_unmark, m.bar, m.btn_stop)),
+      "до проверки лишнего на вкладке нет")
 check(m.stack.currentIndex() == 0, "до проверки — заглушка")
 shot("qt_meta_start.png")
+m.what_btn.click()
+pump(0.3)
+check(m.what_popup.isVisible() and [c.isVisible() for c in m.checks.values()] == [True] * 6
+      and not m.preset_btns["custom"].isVisible(), "список: два набора и шесть галочек")
+m.what_popup.grab().save(os.path.join(shots, "qt_meta_what.png"))
 
 m.preset_btns["place"].click()
 pump(0.1)
-check(m.groups() == {"place"}, f"«Только место» — одна галочка ({m.groups()})")
+check(m.groups() == {"place"} and m.what_btn.text() == "Только место" and not m.what_popup.isVisible(),
+      f"«Только место» — одна галочка, список закрылся ({m.groups()})")
 m.checks["time"].click()
 pump(0.1)
-check(m.preset() == "custom" and m.groups() == {"place", "time"}, "галочка руками — набор стал «Свой»")
+check(m.preset() == "custom" and m.groups() == {"place", "time"}
+      and m.what_btn.text() == "Свой набор: 2", "галочка руками — набор стал «Свой»")
 m.checks["time"].click()
 pump(0.1)
 check(m.preset() == "place", "сняли — снова «Только место»")
+m.checks["place"].click()
+m.folder.setText(root)
+m.start()
+check(not m.busy and answers == [("warn", "Отметь, что убрать.")], f"без галочек не начинаем, а говорим почему: {answers}")
 m.preset_btns["all"].click()
 pump(0.1)
 
 # ---------- проверка папки
 m.folder.setText(root)
 m.start()
-check(m.busy and not m.btn_start.isEnabled() and m.btn_stop.isEnabled(), "во время проверки «Остановить» активна")
+check(m.busy and not m.btn_start.isVisible() and m.btn_stop.isVisible() and m.bar.isVisible(),
+      "во время проверки на месте главной кнопки — «Остановить»")
+check(not m.what_btn.isEnabled() and not m.out_btn.isEnabled(), "и выбор закрыт до конца работы")
 check(w.busy_note() is not None and "метаданными" in w.busy_note()[1], "при выходе во время работы — предупреждение")
 wait(lambda: not m.busy)
 pump(0.5)
 names = sorted(os.path.basename(i.path) for i in m.shown)
 check(names == ["IMG_0001.jpg", "IMG_0002.jpg", "IMG_0003.jpg", "отпуск.mp4", "экран.png"],
       f"в списке — файлы, где есть что убрать: {names}")
+check((m.step_text.text(), m.elapsed.text()) == ("Есть что убрать: 5", "из 6 файлов"),
+      f"заголовок — сколько: {m.step_text.text()} {m.elapsed.text()}")
+check(wait(lambda: len(m.row_pics.done) == 5, 20), f"у всех строк — картинки ({len(m.row_pics.done)})")
 check(m.tree.topLevelItemCount() == 5 and m.stack.currentIndex() == 1, "в списке 5 строк")
 check(m.checks["place"].text() == "Место (GPS) · 4", f"у галочки — сколько файлов: {m.checks['place'].text()}")
 check(m.btn_go.text() == "Убрать из 5 файлов" and m.btn_go.isEnabled(), f"кнопка: «{m.btn_go.text()}»")
@@ -258,9 +298,11 @@ ink = main_ink(ink_in_cell(m.fields, gps, 2))
 check(close(ink, w.colors["danger"]), f"«уберётся» — красным на экране ({ink}, ждали {w.colors['danger']})")
 shot("qt_meta_all.png")
 check(not layout_problems(), f"ничего не обрезано и не сплющено: {layout_problems()}")
+check(not tree_problems() and not m.tree.isColumnHidden(3), f"список целиком, картинки не слиплись: {tree_problems()}")
 
 m.preset_btns["place"].click()
 pump(0.3)
+check(m.step_text.text() == "Есть что убрать: 4", f"сменили набор — число в заголовке другое: {m.step_text.text()}")
 names = sorted(os.path.basename(i.path) for i in m.shown)
 check(names == ["IMG_0001.jpg", "IMG_0002.jpg", "IMG_0003.jpg", "отпуск.mp4"],
       f"«Только место»: PNG без геометки ушёл из списка: {names}")
@@ -273,13 +315,21 @@ check(close(ink_gone, w.colors["muted"]) and close(ink_keep, w.colors["text"]),
       f"убираемое значение — серым ({ink_gone}), остающееся — обычным цветом ({ink_keep})")
 shot("qt_meta_place.png")
 
+m.checks["place"].click()
+pump(0.2)
+check(m.empty.text() == "Отметь, что убрать." and not m.btn_go.isVisible() and not m.side.isVisible(),
+      f"сняли последнюю галочку — пустой список говорит почему: {m.empty.text()!r}")
+m.checks["place"].click()
+pump(0.2)
+check(m.stack.currentIndex() == 1 and m.side.isVisible(), "вернули — список снова на месте")
+
 # ---------- копии в папку: оригиналы не трогаются
 m.output_btns["copies"].click()
 pump(0.2)
 want = os.path.join(base, "Поездка — без метаданных")
 check(m.copies.isVisible() and m.copies.text() == want, f"папка копий предложена рядом: {m.copies.text()}")
 check(m.btn_go.text() == "Сохранить 4 очищенные копии", f"кнопка: «{m.btn_go.text()}»")
-check(face(m.btn_go) == w.colors["accent"], f"для копий главная кнопка — синяя ({face(m.btn_go)})")
+check(face(m.btn_go) == w.colors["accent"], f"для копий главная кнопка — зелёная ({face(m.btn_go)})")
 shot("qt_meta_copies.png")
 check(not layout_problems(), f"с полем копий ничего не обрезано: {layout_problems()}")
 answers.clear()
@@ -311,6 +361,7 @@ answers.clear()
 revealed.clear()
 done_paths = [i.path for i in m._marked_items()]
 m.run_marked()
+check(m.row_pics.paused, "на время замены картинки строк файлы не открывают")
 wait(lambda: not m.busy, 60)
 pump(0.5)
 check(any(a[0] == "yesno" and "Корзину" in a[1] and "(место, камера, время, автор, превью, прочее)" in a[1]
@@ -330,24 +381,11 @@ m._mark_all(True)
 m.run_marked()
 wait(lambda: not m.busy, 60)
 pump(0.5)
+check(m.step_text.text() == "Готово: убрано из 1 файла" and m.elapsed.text() == "оригиналы — в Корзине",
+      f"итог — в заголовке: {m.step_text.text()} {m.elapsed.text()}")
 check(m.stack.currentIndex() == 0 and m.empty.text() == "Готово: в проверенных файлах больше нечего убирать.",
       f"всё очищено — в пустом списке так и сказано: {m.empty.text()[:40]!r}")
 
-def first_ink_row(widget):
-    """Верхняя строка точек, где на снимке виджета есть буквы (отличие от фона в его верхнем левом углу)."""
-    img = widget.grab().toImage()
-    bg = img.pixelColor(1, 1)
-    for y in range(img.height()):
-        for x in range(0, img.width(), 2):
-            px = img.pixelColor(x, y)
-            if abs(px.red() - bg.red()) + abs(px.green() - bg.green()) + abs(px.blue() - bg.blue()) > 120:
-                return y / img.devicePixelRatio()
-    return None
-
-
-ink_top = first_ink_row(m.side_hint)
-check(m.side_hint.isVisible() and ink_top is not None and ink_top < 12 and m.side_hint.height() > 200,
-      f"без выбранного файла текст подсказки — наверху панели (буквы с {ink_top} px, высота {m.side_hint.height()})")
 shot("qt_meta_done.png")
 
 # ---------- перетаскивание на «Метаданные»
@@ -365,9 +403,24 @@ def drag(paths):
     return seen
 
 
+real_pick = ui_util.pick_files
+ui_util.pick_files = lambda *a, **k: [photos[0]]
+m.btn_files.click()
+pump(0.2)
+check(m.drop_files == [photos[0]] and m.files_note.text() == "Выбрано: " + os.path.basename(photos[0])
+      and not m.folder.isVisible(), f"один файл — кнопкой: {m.files_note.text()!r}")
+m.start()
+wait(lambda: not m.busy, 30)
+pump(0.3)
+check(m.step_text.text() == "Убирать нечего" and m.elapsed.text() == "из 1 файла",
+      f"проверен только он: {m.step_text.text()} {m.elapsed.text()}")
+shot("qt_meta_file.png")
+m.files_reset.click()
+check(not m.files_note.isVisible() and m.folder.isVisible(), "«Сбросить» — снова папка")
+ui_util.pick_files = real_pick
 seen = drag([photos[0], clip])
 check(seen == "Отпусти — проверю только 2 файла" and m.drop_files == [photos[0], clip]
-      and m.files_note.text() == "Перетащено: 2 файла", f"брошенные файлы — в «Метаданные»: {seen}")
+      and m.files_note.text() == "Выбрано: 2 файла", f"брошенные файлы — в «Метаданные»: {seen}")
 m.files_reset.click()
 seen = drag([os.path.dirname(clip)])
 check(seen == "Отпусти — подставлю папку «Видео» в «Метаданные»" and m.folder.text() == os.path.dirname(clip),
@@ -384,7 +437,7 @@ wait(lambda: not m.busy)
 pump(0.5)
 m.tree.setCurrentItem(m.tree_items[fresh])
 pump(0.3)
-check(m.current is not None and m.side_body.isVisible(), "в окне минимального размера выбран файл, поля видны")
+check(m.current is not None and m.fields.isVisible(), "в окне минимального размера выбран файл, поля видны")
 row = m.tree_items[motion]
 check(row.text(2).endswith("не всё") and "убрать нельзя" in row.toolTip(2),
       f"файл, где часть полей не убрать, помечен в списке: {row.text(2)!r}")
@@ -402,14 +455,21 @@ def inside(widget):
     return widget.isVisible() and tl.x() >= 0 and tl.y() >= 0 and br.x() < w.width() and br.y() < w.height()
 
 
-for name, wd in (("Проверить", m.btn_start), ("Остановить", m.btn_stop), ("Убрать", m.btn_go)):
+for name, wd in (("Проверить", m.btn_start), ("Что убрать", m.what_btn), ("Результат", m.out_btn), ("Убрать", m.btn_go)):
     check(inside(wd), f"кнопка «{name}» видна в окне минимального размера")
 check(m.minimumSizeHint().height() <= m.height(),
       f"вкладке хватает высоты: минимум {m.minimumSizeHint().height()} при {m.height()}")
 check(not layout_problems(), f"в окне минимального размера ничего не обрезано: {layout_problems()}")
 check(m.tree.height() >= 150, f"список не ниже 150 px ({m.tree.height()})")
 check(m.fields.height() >= 100, f"таблица полей не ниже 100 px ({m.fields.height()})")
+check(not tree_problems() and m.tree.isColumnHidden(3), f"в малом окне список не уезжает вбок: {tree_problems()}")
 shot("qt_meta_min.png")
+m.output_btns["copies"].click()
+m.checks["other"].click()
+pump(0.3)
+check(not layout_problems() and m.minimumSizeHint().height() <= m.height() and m.folder.width() >= 150,
+      f"и с папкой копий и своим набором: {layout_problems()}, поле папки {m.folder.width()}")
+shot("qt_meta_min_copies.png")
 
 check(not slot_errors, f"ошибок в обработчиках нет ({len(slot_errors)})")
 w.quit_app()

@@ -66,6 +66,8 @@ qapp = QApplication(sys.argv)
 cfg = settings.load()
 cfg["lang"] = "en"
 w = app.MainWindow(cfg)
+w.setMinimumSize(1040 + app.Rail.W, 700)      # как на обычном экране: у offscreen он всего 800 точек
+w.resize(1420, 880)
 w.show()
 p = w.dups
 found = {}
@@ -191,7 +193,7 @@ for mode in ("lossless", "visual"):
     c.busy = False
     for note in filter(None, [w.busy_note()]):
         said.extend(x for x in note if isinstance(x, str))
-# Перетаскивание: подсказки поверх окна и «Перетащено: …» во «Сжатии».
+# Перетаскивание: подсказки поверх окна и «Выбрано: …» во «Сжатии».
 for tab, items in ((c, [os.path.join(croot, "a.jpg"), os.path.join(croot, "v.mp4")]), (c, [croot]),
                    (w.dups, [os.path.join(croot, "a.jpg")]), (w.settings, [croot, os.path.join(croot, "a.jpg")])):
     w.tabs.setCurrentWidget(tab)
@@ -227,6 +229,7 @@ metacore.WORK = tempfile.mkdtemp(prefix="dup_en_meta_work_")
 atexit.register(shutil.rmtree, metacore.WORK, True)
 mroot = tempfile.mkdtemp(prefix="dup_en_meta_")
 atexit.register(shutil.rmtree, mroot, True)
+atexit.register(shutil.rmtree, mroot + " — without metadata", True)     # сюда «Метаданные» кладут копии
 os.makedirs(os.path.join(mroot, "trip"))
 phone_jpeg(os.path.join(mroot, "trip", "a.jpg"))
 phone_jpeg(os.path.join(mroot, "b.jpg"))
@@ -253,6 +256,12 @@ while mp.busy and time.time() - t0 < 60:
     pump(0.05)
 pump(0.5)
 scan_widgets("метаданные: прочитано")
+for key in ("place", "all"):
+    for c in mp.checks.values():
+        c.isChecked() and c.click()
+    pump(0.1)
+    scan_widgets("метаданные: ничего не выбрано")
+    mp.preset_btns[key].click()
 for it in mp.shown:
     mp.tree.setCurrentItem(mp.tree_items[it.path])
     pump(0.3)
@@ -360,7 +369,7 @@ for t in tray_said:
 dlcore.COMMAND = [sys.executable, os.path.join(os.path.dirname(__file__), "fake_ytdlp.py")]
 dlcore.TOOLS = os.path.join(root, "tools")
 dl = w.download
-dl.folder.setText(os.path.join(root, "dl"))
+dl.set_folder(os.path.join(root, "dl"))
 cfg["dl_checked"] = time.time()
 agree = ui_util.agree_dialog(w, "", "", "", "")          # подсказка у недоступной кнопки — тоже перевод
 said.append(agree[2].property(ui_util.WHY))
@@ -379,18 +388,26 @@ for st in ("wait", "look", "work", "had", "stopped"):
     said.append(dl.state_text(dlcore.Item("https://x", state=st, stage="process" if st == "work" else "")))
 said.append(dl.state_text(dlcore.Item("https://x", state="work", stage="download", percent=40, speed=1e6, eta=70)))
 dl.tree.topLevelItem(0).setSelected(True)
-dl.kind_btns["audio"].click()
+for st in ("wait", "work", "done", "failed"):
+    it = dlcore.Item("https://x", state=st, path=sys.executable)
+    said.extend(x for b in dl.row_look.buttons(it) for x in (b[1], b[3]))
+    said.extend(a.text() for a in dl.row_menu(it).actions())
+said.append(dl.folder_btn.toolTip().split("\n")[0])
+dl.what_btns["audio:mp3"].click()
 pump(0.2)
 scan_widgets("скачать: готово")
 w.grab().save(os.path.join(shots, "en_download.png"))
-dl.kind_btns["video"].click()
+dl.what_btns["video:best"].click()
 # «С телефона»: выключен, включён, нет сети, ход, итог, вопросы
 ph = w.phone
 w.tabs.setCurrentWidget(ph)
 pump(0.2)
 scan_widgets("с телефона: выключен")
-ph.folder.setText(os.path.join(root, "phone"))
-ph._folder_edited()
+ph.set_folder(os.path.join(root, "phone"))
+ph.btn_more.click()
+pump(0.2)
+scan_widgets("с телефона: настройки приёма")
+ph.more.hide()
 phonecore.Receiver.start.__defaults__ = (18785,)         # не порт настоящего приёма
 phone_page.lan_address = lambda: ""
 ph.toggle()
@@ -406,6 +423,17 @@ ph.rc._begin("k", "b", 2)
 ph._tick()
 scan_widgets("с телефона: ход")
 said.extend(x for x in (w.busy_note() or ()) if isinstance(x, str))
+for some in ([{"id": "a", "name": "S24", "key": "k"}], [{"id": "a", "name": "S24", "key": "k"}, {"id": "b", "name": "S25", "key": "k"}]):
+    ph.rc.phones = list(some)
+    ph._show_code()
+    said.extend(a.text() for a in ph.phones_menu().actions())
+    said.append(ph.btn_phones.toolTip())
+    scan_widgets("с телефона: телефон подключён")
+    ph.link()
+    scan_widgets("с телефона: ещё телефон")
+    ph.link()
+said.extend(a.text() for a in ph.folder_menu().actions()[-1:])
+said.append(ph.folder_btn.toolTip().split("\n")[0])
 ph.forget()
 ph.toggle()
 ph._got(put("phone/photo.jpg", b"1"), 1)
@@ -413,8 +441,68 @@ ph._flush()
 ph._done(1, 1, 2)
 scan_widgets("с телефона: список")
 ph._done(1, 1, 1)
-ph.folder.setText("x")
-ph._folder_edited()
+# галерея телефона: пусто, снимки, выбрано, крупно, без связи
+gal, now_ms = ph.gallery, int(time.time() * 1000)
+ph.rc.phones = [{"id": "00112233445566ff", "name": "S24", "secret": "ab" * 32}]
+ph._tell = gal.say = lambda msg: True
+ph.rc.live.about = lambda p: {"can": ["gallery"], "on": True}
+ph._linked("00112233445566ff")
+ph.show_view("gallery")
+pump(0.2)
+scan_widgets("галерея: спрашиваю")
+gal._listed((gal.phone, {"access": 0, "all": []}))
+scan_widgets("галерея: нет доступа")
+gal._listed((gal.phone, {"access": 2, "all": []}))
+scan_widgets("галерея: пусто")
+for access in (1, 2):
+    gal._listed((gal.phone, {"access": access, "all": [[i, i % 2, now_ms - i * 86_400_000, 5, now_ms, f"{i}.jpg", 5000, ["Camera", "Screenshots", ""][i % 3]] for i in range(1, 9)]}))
+    scan_widgets("галерея: снимки")
+said.extend(gal.model.data(gal.model.index_of(i), 3) for i in (1, 2, 6))        # 3 — подсказка
+gal.view.selectionModel().select(gal.model.index_of(2), gal.view.selectionModel().SelectionFlag.Select)
+scan_widgets("галерея: выбрано")
+gal.here = {2: sys.executable}
+said.extend(a.text() for row in (0, 1) for a in gal.row_menu(row).actions())
+gal._sync()
+scan_widgets("галерея: уже здесь")
+gal.can_trash = True
+for q in (False, True):
+    gal.quiet = lambda q=q: q
+    said.extend(gal.trash_text(x) for x in (gal.model.items[:1], gal.model.items[1:2], gal.model.items[:3]))
+said.extend(a.text() for a in gal.row_menu(0).actions())
+gal.trashing = 2
+for what in ("asked", "no", "never", "done"):
+    gal._trash_said(what)
+    gal.trashing = 2
+    said.append(gal.said)
+gal._say("")
+for key in ("video", "new", "all"):
+    gal.filters[key].click()
+    scan_widgets("галерея: " + key)
+said.extend(b.text() for b in gal.filters.values())
+said.extend(r[1] for r in ph.places.rows if r)
+ph.open_place(("album", "Screenshots"))
+scan_widgets("галерея: альбом")
+ph.open_place("files")
+scan_widgets("галерея: принятое")
+ph.open_place("all")
+gal.can_trash = False
+said.append(gal.why_no_trash())
+gal.open_big(0)
+pump(0.2)
+for state in (set(), {1}):
+    gal.asked = state
+    gal._sync()
+    said.extend(x.text() for x in gal.big.findChildren(QLabel) + gal.big.findChildren(QAbstractButton))
+    said.append(gal.big.btn.property(ui_util.WHY) or "")
+scan_widgets("галерея: крупно")
+gal.big.close()
+gal.set_online(False)
+scan_widgets("галерея: телефон не на связи")
+del ph.rc.live.about
+ph.show_view("files")
+ph.grid.item(0).setSelected(True)
+said.extend(a.text() for a in ph.do_menu().actions())
+scan_widgets("с телефона: выбрано")
 ph.clear_list()
 scan_widgets("с телефона: итог")
 w.hide()
@@ -428,6 +516,19 @@ for page in (w.compress, w.convert, w.meta, w.settings):
     w.tabs.setCurrentWidget(page)
     pump(0.3)
     scan_widgets(page.__class__.__name__)
+said.append(w.settings.stored_text().replace(os.path.expanduser("~"), ""))
+for key in w.settings.load_btns:
+    w.settings.load_btns[key].click()
+    said.append(w.settings.load_text.text())
+for pg in (w.compress, w.convert, w.meta):
+    for done in (0, 1):
+        said.extend(pg.recent_text({"path": "x", "when": 1, "n": n, "size": 5, "done": done}) for n in (0, 3))
+    w.tabs.setCurrentWidget(pg)
+    pg.pages.setCurrentIndex(0)
+    pump(0.2)
+    scan_widgets(f"начало: {type(pg).__name__}")
+    w.grab().save(os.path.join(shots, f"en_begin_{type(pg).__name__}.png"))
+w.tabs.setCurrentWidget(w.settings)
 w.settings._lang_picked("ru")
 w.settings.set_update_status(i18n.tr("Установлена последняя версия."))
 pump()

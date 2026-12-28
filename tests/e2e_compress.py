@@ -21,7 +21,7 @@ atexit.register(shutil.rmtree, tmp_cfg, True)          # убрать и при 
 settings.DIR, settings.PATH = tmp_cfg, os.path.join(tmp_cfg, "settings.json")
 
 from PySide6.QtCore import QPointF, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QMouseEvent  # noqa: E402
+from PySide6.QtGui import QColor, QImage, QMouseEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 qapp = QApplication(sys.argv)
@@ -73,6 +73,8 @@ cfg = settings.load()
 cfg["theme"] = mode
 cfg["load"] = "fast"
 w = app.MainWindow(cfg)
+w.setMinimumSize(1040 + app.Rail.W, 700)      # как на обычном экране: у offscreen он всего 800 точек
+w.resize(1420, 880)
 w.show()
 c = w.compress
 w.tabs.setCurrentWidget(c)
@@ -148,17 +150,42 @@ def layout_problems():
 
 pump(0.6)
 
+# ---------- начало вкладки
+from e2e_isolate import start_problems  # noqa: E402
+check(not start_problems(c), f"начало — по центру: {start_problems(c)}")
+check([b.path for b in c.start_page.rows] == [], "недавних ещё нет — и заголовка нет")
+kinds_twin, mode_twin = c.kinds_btn.twins[0], c.mode_btn.twins[0]
+check((kinds_twin.text(), mode_twin.text()) == ("Фото", "Строго без потерь"), "списки говорят, что выбрано")
+mode_twin.click()
+pump(0.2)
+check(c.mode_btn.popup.isVisible(), "и открываются прямо здесь")
+c.mode_btns["visual"].click()
+pump(0.1)
+check(mode_twin.text() == c.mode_btn.text() == "Без видимых потерь" and c.kinds_btn.twins[0].text() == "Фото и видео", "выбрал здесь — выбрано и там")
+c.mode_btns["lossless"].click()
+shot("qt_compress_begin.png")
+w.resize(w.minimumSize())
+pump(0.3)
+check(not start_problems(c), f"и в окне минимального размера: {start_problems(c)}")
+w.resize(1420, 880)
+c.show_work()
+pump(0.2)
+
 # ---------- начальное состояние
 check(c.mode() == "lossless" and c.mode_btns["lossless"].isChecked() and not c.mode_btns["visual"].isChecked(),
       "по умолчанию «Строго без потерь»")
-check(face(c.mode_btns["lossless"]) == w.colors["accent"] and face(c.mode_btns["visual"]) != w.colors["accent"],
-      f"выбранный режим на экране выделен ({face(c.mode_btns['lossless'])}, {face(c.mode_btns['visual'])})")
+check(c.mode_btn.text() == c.mode_btns["lossless"].text() and c.kinds_btn.text() == "Фото",
+      f"кнопки-списки говорят, что выбрано: {c.mode_btn.text()!r}, {c.kinds_btn.text()!r}")
 check("байт в байт" in c.mode_text.text(), "под режимом — его пояснение")
 check(not c.chips["video"].isEnabled() and c.chips["photo"].isEnabled(), "видео в строгом режиме недоступно")
-check(face(c.chips["video"]) != face(c.chips["photo"]),
-      f"недоступное «Видео» выглядит иначе, чем «Фото» ({face(c.chips['video'])} и {face(c.chips['photo'])})")
+c.kinds_btn.click()
+pump(0.2)
+check(c.kinds_popup.isVisible() and c.kinds_note.isVisible(), "типы открываются списком, с пояснением")
+c.kinds_popup.grab().save(os.path.join(shots, "qt_compress_kinds.png"))
+c.kinds_popup.hide()
 check(c.kinds() == {"photo"}, f"сжимать — только фото ({c.kinds()})")
 check(c.btn_replace.text() == "Заменить оригиналы" and not c.btn_replace.isEnabled(), "кнопка замены неактивна")
+check(not c.btn_replace.isVisible() and not c.side.isVisible() and not c.btn_mark_all.isVisible(), "пока сжимать нечего — лишних кнопок и пустого сравнения нет")
 check(c.stack.currentIndex() == 0, "до подготовки — заглушка")
 shot("qt_compress_start.png")
 
@@ -178,7 +205,10 @@ check(all(c.items[j.path].checkState(0) == Qt.Checked for j in c.ready), "все
 saved = sum(j.saved for j in c.ready)
 want = f"Заменить 4 файла  ·  освободится {dupcore.human_size(saved)}"
 check(c.btn_replace.text() == want and c.btn_replace.isEnabled(), f"кнопка: «{c.btn_replace.text()}» (ждали «{want}»)")
-check(c.step_text.text().startswith("Готово за"), "итог: " + c.step_text.text())
+check(not c.tree.horizontalScrollBar().isVisible(), "в обычном окне список — без прокрутки вбок")
+check(c.step_text.text() == "Готово: 4 файла" and c.status.text().startswith("Готово за"), f"итог: {c.step_text.text()} / {c.status.text()}")
+r_ = c.slide.target()
+check(c.slide.height() - r_.height() < 3 or c.slide.height() <= 151, f"под картинкой нет пустоты ({c.slide.height()} и {r_.height():.0f})")
 check(w.windowTitle() == "Duplio", "после подготовки заголовок обычный: " + w.windowTitle())
 
 # Сравнение справа: обе картинки загружены и видны.
@@ -187,8 +217,26 @@ c.tree.setCurrentItem(c.items[first.path])
 wait(lambda: c.pic_old.img is not None and c.pic_new.img is not None, 10)
 pump(0.3)
 check(c.pic_old.img is not None and c.pic_new.img is not None, "превью «было» и «стало» загружены")
-check(ink_share(c.pic_old) > 0.3 and ink_share(c.pic_new) > 0.3,
-      f"на превью есть изображение ({ink_share(c.pic_old):.2f}, {ink_share(c.pic_new):.2f})")
+check(ink_share(c.slide) > 0.3, f"на превью есть изображение ({ink_share(c.slide):.2f})")
+from PySide6.QtCore import QPoint as _P  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+red, blue = QImage(300, 200, QImage.Format_RGB32), QImage(300, 200, QImage.Format_RGB32)
+red.fill(QColor("#ff0000"))
+blue.fill(QColor("#0000ff"))
+c.pic_old.set_image(red)
+c.pic_new.set_image(blue)
+for part in (.5, .2, .8):
+    r_ = c.slide.target()
+    x_ = int(r_.left() + r_.width() * part)
+    QTest.mouseClick(c.slide, Qt.LeftButton, pos=_P(x_, int(r_.center().y())))
+    img_ = c.slide.grab().toImage()
+    y_ = int(r_.bottom() - 20)
+    sides = (img_.pixelColor(x_ - 12, y_).name(), img_.pixelColor(x_ + 12, y_).name())
+    check(sides == ("#ff0000", "#0000ff"), f"черта на {part:.0%}: слева «было», справа «стало» {sides}")
+c.slide.part = .5
+c._show_pictures()
+wait(lambda: c.row_pics.done, 10)
+check(c.row_pics.done and not c.tree.currentItem().icon(1).isNull(), "в строках — маленькие картинки")
 check("пиксели совпадают байт в байт" in c.cmp_how.text(), "под превью сказано, чем проверено")
 shot("qt_compress_lossless.png")
 check(not layout_problems(), f"ничего не обрезано и не сплющено: {layout_problems()}")
@@ -317,7 +365,7 @@ wait(lambda: c.pic_old.img is not None and c.pic_new.img is not None, 20)
 pump(0.3)
 check(c.pic_old.img is not None and c.pic_new.img is not None and c.pic_old.img.size() == c.pic_new.img.size(),
       "у видео — кадры «было» и «стало» одного размера")
-check(ink_share(c.pic_new) > 0.3, f"кадр сжатого видео виден ({ink_share(c.pic_new):.2f})")
+check(ink_share(c.slide) > 0.3, f"кадр сжатого видео виден ({ink_share(c.slide):.2f})")
 shot("qt_compress_visual.png")
 c.show_skipped()
 check(any(a[0] == "info" and "уже сжат сильно" in a[1] for a in answers), "список несжатых с причинами")
@@ -398,7 +446,7 @@ check(shown == (True, "Отпусти — сожму только 2 файла",
 check(not w.drop_hint.isVisible() and c.drop_files is None, "увёл мимо — подсказка пропала, ничего не изменилось")
 drag([img2, low])
 check(not w.drop_hint.isVisible() and c.drop_files == [img2, low] and not c.folder.isVisible()
-      and c.files_note.isVisible() and c.files_note.text() == "Перетащено: 2 файла",
+      and c.files_note.isVisible() and c.files_note.text() == "Выбрано: 2 файла",
       f"брошенные файлы — во «Сжатии» вместо папки: {c.files_note.text()!r}")
 answers.clear()
 c.mode_btns["lossless"].click()
@@ -478,19 +526,16 @@ def inside(widget):
     return widget.isVisible() and tl.x() >= 0 and tl.y() >= 0 and br.x() < w.width() and br.y() < w.height()
 
 
-for name, wd in (("Подготовить", c.btn_start), ("Остановить", c.btn_stop), ("Заменить", c.btn_replace)):
+for name, wd in (("Подготовить", c.btn_start), ("Заменить", c.btn_replace)):
     check(inside(wd), f"кнопка «{name}» видна в окне минимального размера")
 check(c.btn_replace.width() >= c.btn_replace.sizeHint().width(),
       f"надпись кнопки замены не обрезана ({c.btn_replace.width()} из {c.btn_replace.sizeHint().width()})")
-fm = c.kinds_note.fontMetrics()
-check(c.kinds_note.width() >= fm.horizontalAdvance(c.kinds_note.text()),
-      f"пояснение к типам не обрезано ({c.kinds_note.width()} из {fm.horizontalAdvance(c.kinds_note.text())})")
 check(c.tree.width() > 300, f"список не сжался ({c.tree.width()} px)")
 check(c.minimumSizeHint().height() <= c.height(),
       f"вкладке хватает высоты: минимум {c.minimumSizeHint().height()} при {c.height()} — Qt ничего не сминает")
 check(not layout_problems(), f"в окне минимального размера ничего не обрезано и не сплющено: {layout_problems()}")
 check(c.tree.height() >= 150, f"список в окне минимального размера не ниже 150 px ({c.tree.height()})")
-check(c.pic_old.width() >= 140 and c.pic_old.height() >= 110, f"превью не меньше {c.pic_old.width()}x{c.pic_old.height()}")
+check(c.slide.width() >= 280 and c.slide.height() >= 150, f"превью не меньше {c.slide.width()}x{c.slide.height()}")
 shot("qt_compress_min.png")
 
 check(not slot_errors, f"ошибок в обработчиках нет ({len(slot_errors)})")

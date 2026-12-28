@@ -8,26 +8,40 @@ import os
 import threading
 import time
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QGuiApplication
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
-                               QHeaderView, QLineEdit, QMenu, QPlainTextEdit, QProgressBar, QPushButton,
-                               QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath
+from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QMenu, QPlainTextEdit,
+                               QProgressBar, QPushButton, QStyle, QStyledItemDelegate, QToolTip,
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import dlcore
 import dupcore
 import ui_util as U
-from compress_page import WrapLabel
-from dups_page import RowTint
+from glyphs import GlyphButton, pixmap
+from start_page import LOW, Art
 from i18n import num, plural, tr
 from logs import log
+from thumbs import TreePics
 
 ITEM_ROLE = Qt.UserRole
 TICK_MS = 500                # ход скачивания окно перечитывает дважды в секунду
+BOX_W = 720                  # ширина поля ссылок, пока вкладка пустая
+PIC = (104, 60)              # картинка в строке
+WHAT = {"video:best": "Видео, лучшее качество", "video:1080": "Видео до 1080p", "video:720": "Видео до 720p",
+        "video:480": "Видео до 480p", "audio:mp3": "Только звук, MP3", "audio:m4a": "Только звук, M4A"}
+SEND = {"compress": "Сжать", "convert": "Конвертировать", "meta": "Убрать метаданные"}
 
 
-def EMPTY_TEXT():
-    return tr("Здесь появятся видео и песни, которые ты скачаешь.\n\nВставь ссылку выше и нажми «Скачать».")
+class GlyphLabel(QWidget):
+    """Значок цвета приглушённого текста — вместе с темой."""
+
+    def __init__(self, colors, glyph):
+        super().__init__()
+        self.colors, self.glyph = colors, glyph
+        self.setFixedSize(22, 36)
+
+    def paintEvent(self, _e):
+        QPainter(self).drawPixmap(0, 7, pixmap(self.glyph, self.colors["muted"], 22, self.devicePixelRatioF(), 1.9))
 
 
 class LinksEdit(QPlainTextEdit):
@@ -66,6 +80,127 @@ class LinksEdit(QPlainTextEdit):
         self.fit()
 
 
+class Either:
+    """Остановка для одного видео: остановили всё или убрали именно его."""
+
+    def __init__(self, everything, dropped, item):
+        self.everything, self.dropped, self.key = everything, dropped, id(item)
+
+    def is_set(self):
+        return self.everything.is_set() or self.key in self.dropped
+
+
+class DlRow(QStyledItemDelegate):
+    """Строка очереди: картинка, название, как идёт, полоска хода и кнопки справа."""
+
+    H, BTN = 84, 36
+
+    def __init__(self, page):
+        super().__init__(page)
+        self.page = page
+        self.hot = (0, "")                    # над какой кнопкой мышь: (id строки, кнопка)
+        self.font, self.bold, self.small = (QFont(page.font()) for _ in range(3))
+        for font, size in ((self.font, 15), (self.bold, 15), (self.small, 14)):
+            font.setPixelSize(size)
+        self.bold.setBold(True)
+
+    def sizeHint(self, _option, _index):
+        return QSize(300, self.H)
+
+    @staticmethod
+    def buttons(item):
+        """Кнопки строки слева направо: (что делает, надпись или "", значок или "", подсказка)."""
+        if item.state in ("work", "look"):
+            return [("drop", "", "x", tr("Остановить"))]
+        if item.state == "wait":
+            return [("drop", "", "x", tr("Убрать из очереди"))]
+        if item.state in ("done", "had"):
+            return [("show", tr("Показать"), "", tr("Показать в папке")),
+                    ("more", "", "more", tr("Сжать, конвертировать, убрать метаданные"))]
+        return [("again", tr("Ещё раз"), "", tr("Скачать ещё раз"))]
+
+    def places(self, rect, item):
+        """Где кнопки в строке rect: [(кнопка, QRect)]."""
+        out, x = [], rect.right() - 8
+        for b in reversed(self.buttons(item)):
+            w = QFontMetrics(self.font).horizontalAdvance(b[1]) + 32 if b[1] else self.BTN + 6
+            out.insert(0, (b, QRect(x - w, rect.center().y() - self.BTN // 2, w, self.BTN)))
+            x -= w + 8
+        return out
+
+    def button_at(self, rect, item, pos):
+        return next((b for b, r in self.places(rect, item) if r.contains(pos)), None)
+
+    def state_rect(self, rect, item):
+        """Строка «как идёт»: от картинки до кнопок."""
+        x = rect.left() + 8 + PIC[0] + 16
+        return QRect(x, rect.top() + 39, self.places(rect, item)[0][1].left() - 16 - x, 20)
+
+    def paint(self, p, option, index):
+        item = index.data(ITEM_ROLE)
+        if item is None:
+            return
+        c, r = self.page.colors, option.rect
+        p.save()
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        p.fillRect(r, QColor(c["selection" if option.state & QStyle.State_Selected else
+                               "hover" if option.state & QStyle.State_MouseOver else "bg"]))
+        p.fillRect(QRect(r.left(), r.bottom(), r.width(), 1), QColor(c["border"]))
+        box = QRect(r.left() + 8, r.top() + (self.H - PIC[1]) // 2, *PIC)
+        icon, dpr = index.data(Qt.DecorationRole), p.device().devicePixelRatioF()
+        if icon is not None and not icon.isNull():
+            p.drawPixmap(box, icon.pixmap(QSize(*PIC) * 2))
+        else:
+            self._plate(p, box, c["surface2"])
+            glyph = pixmap("note" if item.kind == "audio" else "play", c["muted"], 24, dpr, 1.8)
+            p.drawPixmap(QRect(box.center().x() - 11, box.center().y() - 11, 24, 24), glyph)
+        line = self.state_rect(r, item)
+        busy = item.state == "work"
+        up = 6 if busy else 0                    # под строкой хода — полоска
+        p.setFont(self.bold)
+        p.setPen(QColor(c["text"]))
+        self._text(p, QRect(line.left(), r.top() + 15 - up, line.width(), 22), item.title or item.url)
+        line.translate(0, -up)
+        color = {"failed": "danger", "done": "keep"}.get(item.state, "muted")
+        p.setFont(self.small)
+        p.setPen(QColor(c[color]))
+        used = self._text(p, line, index.sibling(index.row(), 3).data())
+        if item.state != "failed" and used < line.width() - 40:
+            p.setPen(QColor(c["muted"]))
+            about = [index.sibling(index.row(), i).data() for i in (1, 2)]
+            self._text(p, line.adjusted(used, 0, 0, 0), "".join("  ·  " + a for a in about if a))
+        if busy:
+            bar = QRect(line.left(), line.bottom() + 8, line.width(), 4)
+            self._plate(p, bar, c["border"], 2)
+            done = QRect(bar)
+            done.setWidth(max(4, int(bar.width() * item.percent / 100)))
+            self._plate(p, done, c["ink"], 2)
+        for (key, text, glyph, _tip), b in self.places(r, item):
+            hot = self.hot == (id(item), key)
+            self._plate(p, b, c["btn_hover" if hot else "surface2"], 8)
+            if glyph:
+                pic = pixmap(glyph, c["text"], 18, dpr, 3 if glyph == "more" else 2)
+                p.drawPixmap(QRect(b.center().x() - 8, b.center().y() - 8, 18, 18), pic)
+            else:
+                p.setFont(self.font)
+                p.setPen(QColor(c["text"]))
+                p.drawText(b, Qt.AlignCenter, text)
+        p.restore()
+
+    @staticmethod
+    def _plate(p, rect, color, radius=6):
+        shape = QPainterPath()
+        shape.addRoundedRect(QRectF(rect), radius, radius)
+        p.fillPath(shape, QColor(color))
+
+    @staticmethod
+    def _text(p, rect, text):
+        """Одной строкой, лишнее — многоточием; возвращает, сколько места занято."""
+        text = p.fontMetrics().elidedText(text or "", Qt.ElideRight, rect.width())
+        p.drawText(rect, Qt.AlignVCenter | Qt.AlignLeft | Qt.TextSingleLine, text)
+        return p.fontMetrics().horizontalAdvance(text)
+
+
 class DlBridge(QObject):
     changed = Signal(object)              # dlcore.Item
     expanded = Signal(object, object)     # ссылка на плейлист → видео из него
@@ -74,6 +209,7 @@ class DlBridge(QObject):
 
 
 class DownloadPage(QWidget):
+    outcome = ""                      # чем кончилась последняя работа: ok, warn (не всё вышло), fail; "" — нечего сказать
     title_changed = Signal(str)
     settings_changed = Signal()
     send = Signal(str, object)            # ("compress" / "convert" / "meta", пути готовых файлов)
@@ -86,6 +222,7 @@ class DownloadPage(QWidget):
         self.queue = []                   # все строки списка по порядку
         self.lock = threading.Lock()
         self.rows = {}                    # id(item) → QTreeWidgetItem
+        self.dropped = set()              # id(item) — что остановили по одному
         self._last_emit = {}
         self.bridge = DlBridge()
         self.bridge.changed.connect(self._changed)
@@ -100,192 +237,174 @@ class DownloadPage(QWidget):
     # ---------- раскладка
 
     def _build(self):
+        self.setProperty("roomy", True)                  # шрифт крупнее
         root = QVBoxLayout(self)
-        root.setContentsMargins(28, 20, 28, 20)
-        root.setSpacing(16)
-        root.addWidget(U.label(tr("Скачать по ссылке"), "title"))
-
-        card, cl = U.card()
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(10)
-        grid.setColumnMinimumWidth(0, 96)
-        self.links_label = U.label(tr("Ссылки"), "strong")
-        grid.addWidget(self.links_label, 0, 0, Qt.AlignTop)
-        lrow = QHBoxLayout()
-        lrow.setSpacing(8)
+        root.setContentsMargins(28, 22, 28, 20)
+        root.setSpacing(12)
+        # Пока качать нечего, верх вкладки стоит посередине окна и с картинкой; пошла очередь — уходит наверх (_place).
+        root.addStretch(0)
+        self.art = Art(self.colors, "download")
+        self.title = U.label(tr("Скачать по ссылке"), "start")
+        self.about = U.label(tr("Видео, песня или целый плейлист"), "muted")
+        for w in (self.art, self.title, self.about):
+            root.addWidget(w, 0, Qt.AlignHCenter)
+        self.box = QWidget()
+        root.addWidget(self.box, 0, Qt.AlignHCenter)
+        box = QVBoxLayout(self.box)
+        box.setContentsMargins(0, 8, 0, 0)
+        box.setSpacing(12)
+        plate = QFrame(objectName="plate")
+        top = QHBoxLayout(plate)
+        top.setContentsMargins(16, 7, 7, 7)
+        top.setSpacing(8)
+        top.addWidget(GlyphLabel(self.colors, "link"), 0, Qt.AlignTop)
         self.links = LinksEdit()
-        self.links.setPlaceholderText(tr("Вставь ссылку на видео, песню или плейлист — можно несколько"))
+        self.links.setPlaceholderText(tr("Вставь сюда ссылку — можно несколько"))
         self.links.setTabChangesFocus(True)
         self.links.setAcceptDrops(False)          # файлы бросают на окно целиком — поле их не перехватывает
         self.links.viewport().setAcceptDrops(False)
         self.links.textChanged.connect(self._update_buttons)
-        lrow.addWidget(self.links, 1)
-        paste = QPushButton(tr("Вставить"))
-        paste.setToolTip(tr("Вставить ссылки из буфера обмена"))
-        paste.clicked.connect(self.paste)
-        lrow.addWidget(paste, 0, Qt.AlignTop)
-        grid.addLayout(lrow, 0, 1)
-
-        grid.addWidget(U.label(tr("Что"), "strong"), 1, 0)
-        krow = QHBoxLayout()
-        krow.setSpacing(8)
-        self.kind_group = QButtonGroup(self)
-        self.kind_btns = {}
-        for key, name in dlcore.KINDS.items():
-            b = QPushButton(tr(name), objectName="chip", checkable=True)
-            self.kind_group.addButton(b)
-            b.toggled.connect(lambda on, k=key: on and self._kind_picked(k))
-            krow.addWidget(b)
-            self.kind_btns[key] = b
-        krow.addSpacing(16)
-        self.quality = self._combo(dlcore.QUALITIES, "dl_quality")
-        self.quality_label = U.label(tr("Качество"), "muted")
-        krow.addWidget(self.quality_label)
-        krow.addWidget(self.quality)
-        self.audio = self._combo(dlcore.AUDIO_FORMATS, "dl_audio")
-        self.audio.setToolTip(tr("MP3 откроется везде. M4A — чуть меньше при том же звуке."))
-        self.audio_label = U.label(tr("Формат"), "muted")
-        krow.addWidget(self.audio_label)
-        krow.addWidget(self.audio)
-        krow.addStretch()
-        grid.addLayout(krow, 1, 1)
-
-        grid.addWidget(U.label(tr("Куда"), "strong"), 2, 0)
-        frow = QHBoxLayout()
-        frow.setSpacing(8)
-        self.folder = QLineEdit(self.cfg.get("dl_folder") or dlcore.default_folder())
-        self.folder.setAcceptDrops(False)
-        self.folder.editingFinished.connect(self._folder_edited)
-        frow.addWidget(self.folder, 1)
-        choose = QPushButton(tr("Выбрать…"))
-        choose.clicked.connect(self.choose)
-        frow.addWidget(choose)
-        open_btn = QPushButton(tr("Открыть папку"), objectName="link")
-        open_btn.clicked.connect(self.open_folder)
-        frow.addWidget(open_btn)
-        grid.addLayout(frow, 2, 1)
-        cl.addLayout(grid)
-
-        act = QHBoxLayout()
-        act.setSpacing(8)
-        act.addWidget(U.label(tr("Скачивай только то, на что у тебя есть право."), "muted"))
-        act.addStretch()
-        self.btn_stop = QPushButton(tr("Остановить"))
-        self.btn_stop.clicked.connect(self.stop)
-        act.addWidget(self.btn_stop)
+        top.addWidget(self.links, 1, Qt.AlignTop)
+        self.btn_paste = QPushButton(tr("Вставить"))
+        self.btn_paste.setToolTip(tr("Вставить ссылки из буфера обмена"))
+        self.btn_paste.clicked.connect(self.paste)
+        top.addWidget(self.btn_paste, 0, Qt.AlignTop)
         self.btn_start = QPushButton(tr("Скачать"), objectName="accent")
         self.btn_start.clicked.connect(self.start)
-        act.addWidget(self.btn_start)
-        cl.addLayout(act)
-        root.addWidget(card)
+        top.addWidget(self.btn_start, 0, Qt.AlignTop)
+        box.addWidget(plate)
 
-        prog = QVBoxLayout()
-        prog.setSpacing(6)
-        self.step_text = U.label(tr("Вставь ссылку и нажми «Скачать»."), "strong")
-        prog.addWidget(self.step_text)
-        self.bar = QProgressBar(textVisible=False, maximum=1000)
-        prog.addWidget(self.bar)
-        self.status = WrapLabel("", "muted")
-        prog.addWidget(self.status)
-        root.addLayout(prog)
+        opts = QHBoxLayout()
+        opts.setSpacing(8)
+        self.opts_left = QWidget()                       # распорка: по центру — в начале, ни к чему — в работе
+        opts.addWidget(self.opts_left, 1)
+        self.what_btn, self.what_btns = U.choice(self, self.colors, [(k, tr(v)) for k, v in WHAT.items()],
+                                                 self._what_picked, tr("Что скачать"))
+        self.what_btns["audio:mp3"].setToolTip(tr("MP3 откроется везде. M4A — чуть меньше при том же звуке."))
+        self.what_btns["audio:m4a"].setToolTip(tr("MP3 откроется везде. M4A — чуть меньше при том же звуке."))
+        opts.addWidget(self.what_btn)
+        self.folder_btn = GlyphButton(self.colors, "folder", " ")
+        self.folder_btn.clicked.connect(self._folder_menu)
+        opts.addWidget(self.folder_btn)
+        opts.addStretch(1)
+        self.rights = U.label(tr("Скачивай только то, на что у тебя есть право."), "muted")
+        opts.addWidget(self.rights)
+        box.addLayout(opts)
+        self.rights_low = U.label(self.rights.text(), "muted")
+        box.addWidget(self.rights_low, 0, Qt.AlignHCenter)
 
-        self.stack = QStackedWidget()
-        empty_box, eb = U.card()
-        self.empty = U.label(EMPTY_TEXT(), "empty")
-        self.empty.setAlignment(Qt.AlignCenter)
-        self.empty.setWordWrap(True)
-        eb.addWidget(self.empty)
-        self.stack.addWidget(empty_box)
-        self.tree = QTreeWidget()
-        self.tree.setColumnCount(4)
-        self.tree.setHeaderLabels([tr("Название"), tr("Что"), tr("Размер"), tr("Как идёт")])
-        self.tree.setRootIsDecorated(False)
-        self.tree.setIndentation(0)
-        self.tree.setUniformRowHeights(True)
-        self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.tree.setItemDelegate(RowTint(self.tree))
-        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.tree.customContextMenuRequested.connect(self._menu)
-        self.tree.itemSelectionChanged.connect(self._update_buttons)
-        self.tree.itemDoubleClicked.connect(lambda it, _c: self._open(it.data(0, ITEM_ROLE)))
-        hdr = self.tree.header()
-        hdr.setStretchLastSection(False)
-        hdr.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        hdr.setSectionResizeMode(0, QHeaderView.Stretch)
-        for col, w in ((1, 130), (2, 90), (3, 420)):     # причина отказа — целиком, полный текст — в подсказке
-            hdr.setSectionResizeMode(col, QHeaderView.Interactive)
-            self.tree.setColumnWidth(col, w)
-        self.stack.addWidget(self.tree)
-        root.addWidget(self.stack, 1)
-
-        bottom = QHBoxLayout()
-        bottom.setSpacing(10)
-        self.btn_show = QPushButton(tr("Показать в папке"))
-        self.btn_show.clicked.connect(lambda: self._done_selected() and U.reveal(self._done_selected()[0].path))
-        bottom.addWidget(self.btn_show)
-        bottom.addSpacing(12)
-        self.btn_to = {}
-        for key, name in (("compress", tr("Сжать")), ("convert", tr("Конвертировать")),
-                          ("meta", tr("Убрать метаданные"))):
-            b = QPushButton(name)
-            b.clicked.connect(lambda _=False, k=key: self.send.emit(k, [i.path for i in self._done_selected()]))
-            bottom.addWidget(b)
-            self.btn_to[key] = b
-        bottom.addStretch()
+        self.head = QWidget()                            # итог и общие кнопки — только когда список не пуст
+        head = QHBoxLayout(self.head)
+        head.setContentsMargins(0, 8, 0, 0)
+        head.setSpacing(8)
+        self.step_text = U.label("", "h2")
+        head.addWidget(self.step_text)
+        head.addStretch()
+        self.btn_all = GlyphButton(self.colors, "chevron", tr("Всё скачанное"), right=True)
+        self.btn_all.setToolTip(tr("Сжать, конвертировать, убрать метаданные"))
+        self.btn_all.clicked.connect(self._all_menu)
+        head.addWidget(self.btn_all)
         self.btn_clear = QPushButton(tr("Очистить список"))
         self.btn_clear.setToolTip(tr("Убрать из списка всё, кроме того, что ещё скачивается. Файлы останутся в "
                                      "папке."))
         self.btn_clear.clicked.connect(self.clear_list)
-        bottom.addWidget(self.btn_clear)
-        root.addLayout(bottom)
+        head.addWidget(self.btn_clear)
+        self.btn_stop = QPushButton(tr("Остановить всё"))
+        self.btn_stop.clicked.connect(self.stop)
+        head.addWidget(self.btn_stop)
+        root.addWidget(self.head)
+        self.bar = QProgressBar(textVisible=False, maximum=1000)
+        root.addWidget(self.bar)
+
+        # Видно один столбец — его целиком рисует DlRow; тексты «что», «размер» и «как идёт» лежат в скрытых.
+        self.tree = QTreeWidget()
+        self.tree.setColumnCount(4)
+        self.tree.setHeaderHidden(True)
+        self.tree.setRootIsDecorated(False)
+        self.tree.setIndentation(0)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.tree.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.row_look = DlRow(self)
+        self.tree.setItemDelegate(self.row_look)
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._menu)
+        self.tree.itemDoubleClicked.connect(lambda it, _c: self._open(it.data(0, ITEM_ROLE)))
+        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        for col in (1, 2, 3):
+            self.tree.setColumnHidden(col, True)
+        self.tree.viewport().setMouseTracking(True)
+        self.tree.viewport().installEventFilter(self)
+        self.row_pics = TreePics(self.tree, PIC, 0, self._pic_path, self._rows_of)
+        root.addWidget(self.tree, 1)
+        root.addStretch(0)
+        self.root = root
+        self._place(True)
 
         kind = self.cfg.get("dl_kind", "video")
-        self.kind_btns[kind if kind in dlcore.KINDS else "video"].setChecked(True)
+        key = f"{kind}:{self.cfg.get('dl_audio' if kind == 'audio' else 'dl_quality')}"
+        self.what_btns[key if key in WHAT else "video:best"].setChecked(True)
+        self._show_folder()
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        # «Ссылки» — на одной линии с первой строкой поля, а не выше: поле растёт вниз, подпись стоит у верха
-        top = self.links.viewport().y() + int(self.links.document().documentMargin())
-        self.links_label.setContentsMargins(0, top, 0, 0)
+    def _place(self, start):
+        """start — вкладка пустая: всё посередине. Иначе верх прижат, ниже — очередь."""
+        self.at_start = start
+        self.tree.setVisible(not start)
+        self.title.setObjectName("start" if start else "title")
+        U.repolish(self.title)
+        self.root.setAlignment(self.title, Qt.AlignHCenter if start else Qt.AlignLeft)
+        self.root.setAlignment(self.box, Qt.AlignHCenter if start else Qt.Alignment())
+        for w in (self.about, self.opts_left, self.rights_low):
+            w.setVisible(start)
+        self.rights.setVisible(not start)
+        self.root.setStretch(0, 2 if start else 0)
+        self.root.setStretch(self.root.count() - 1, 3 if start else 0)
+        self._fit()
 
-    def _combo(self, table, key):
-        box = QComboBox(sizeAdjustPolicy=QComboBox.AdjustToContents)
-        for value, name in table.items():
-            box.addItem(tr(name), value)
-        box.setCurrentIndex(max(0, box.findData(self.cfg.get(key))))
-        box.currentIndexChanged.connect(lambda _i, k=key, b=box: self._save(k, b.currentData()))
-        return box
+    def _fit(self):
+        self.art.setVisible(self.at_start and self.height() >= LOW)
+        if self.at_start:
+            self.box.setFixedWidth(max(300, min(BOX_W, self.width() - 56)))
+        else:
+            self.box.setMinimumWidth(0)
+            self.box.setMaximumWidth(16777215)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit()
 
     def _save(self, key, value):
         self.cfg[key] = value
         self.settings_changed.emit()
 
-    def _kind_picked(self, key):
-        video = key == "video"
-        for w in (self.quality, self.quality_label):
-            w.setVisible(video)                 # у звука качество кадра ни при чём — не показываем вовсе
-        for w in (self.audio, self.audio_label):
-            w.setVisible(not video)
-        self._save("dl_kind", key)
-
-    def kind(self):
-        return next((k for k, b in self.kind_btns.items() if b.isChecked()), "video")
+    def _what_picked(self, key):
+        kind, how = key.split(":")
+        self.cfg["dl_kind"] = kind
+        self._save("dl_audio" if kind == "audio" else "dl_quality", how)
 
     # ---------- папка и ссылки
 
     def folder_path(self):
-        return os.path.normpath(self.folder.text().strip().strip('"') or dlcore.default_folder())
+        return os.path.normpath(self.cfg.get("dl_folder") or dlcore.default_folder())
 
-    def _folder_edited(self):
-        self._save("dl_folder", self.folder.text().strip().strip('"'))
+    def set_folder(self, path):
+        self._save("dl_folder", os.path.normpath(path))
+        self._show_folder()
+
+    def _show_folder(self):
+        U.show_folder(self.folder_btn, self.folder_path(), tr("Куда класть скачанное"))
+
+    def _folder_menu(self):
+        menu = QMenu(self)
+        menu.addAction(tr("Открыть папку"), self.open_folder)
+        menu.addAction(tr("Выбрать другую…"), self.choose)
+        menu.exec(self.folder_btn.mapToGlobal(QPoint(0, self.folder_btn.height() + 6)))
 
     def choose(self):
         start = self.folder_path() if os.path.isdir(self.folder_path()) else os.path.expanduser("~")
         d = QFileDialog.getExistingDirectory(self, tr("Куда класть скачанное"), start)
         if d:
-            self.folder.setText(os.path.normpath(d))
-            self._folder_edited()
+            self.set_folder(d)
 
     def open_folder(self):
         folder = self.folder_path()
@@ -320,11 +439,8 @@ class DownloadPage(QWidget):
             return
         if dlcore.command() is None and not self._allow_tool():
             return
-        if self.cfg.get("dl_folder") != folder:
-            self._save("dl_folder", folder)          # вписали руками и сразу «Скачать» — тоже запомнить
-        kind = self.kind()
-        items = [dlcore.Item(u, kind=kind, quality=self.quality.currentData(), audio=self.audio.currentData())
-                 for u in urls]
+        kind = self.cfg["dl_kind"]
+        items = [dlcore.Item(u, kind=kind, quality=self.cfg["dl_quality"], audio=self.cfg["dl_audio"]) for u in urls]
         self.links.clear()
         self._add(items)
         log.info("Скачать: %d %s · %s · %s", len(items), "ссылок", kind, folder)
@@ -365,7 +481,7 @@ class DownloadPage(QWidget):
             self.tree.addTopLevelItems(rows)
         else:
             self.tree.insertTopLevelItems(at, rows)
-        self.stack.setCurrentIndex(1)
+        self._place(False)
         self._update_buttons()
 
     def _make_row(self, item):
@@ -386,12 +502,22 @@ class DownloadPage(QWidget):
             while not cancel.is_set():
                 with self.lock:
                     item = next((i for i in self.queue if i.state == "wait"), None)
+                    if item is not None:             # занято — теперь крестик его остановит, а не уберёт
+                        item.state = "work" if item.looked else "look"
                 if item is None:
                     break
-                if not item.looked:
-                    self._look(item, cancel)
+                either = Either(cancel, self.dropped, item)
+                try:
+                    if not item.looked:
+                        self._look(item, either)
+                        continue
+                    dlcore.download(item, folder, self._emit, either)
+                except dlcore.Cancelled:
+                    if cancel.is_set():
+                        raise
+                    item.state = "stopped"           # остановили только это — дальше по очереди
+                    self.bridge.changed.emit(item)
                     continue
-                dlcore.download(item, folder, self._emit, cancel)
                 if item.state == "failed":
                     log.info("Скачать: не вышло %s — %s", item.url, item.tech)
                 else:
@@ -406,7 +532,7 @@ class DownloadPage(QWidget):
         finally:
             if cancel.is_set():
                 with self.lock:
-                    waiting = [i for i in self.queue if i.state in ("wait", "look")]
+                    waiting = [i for i in self.queue if i.state in ("wait", "look", "work")]
                 for i in waiting:
                     i.state = "stopped"
                     self.bridge.changed.emit(i)
@@ -414,7 +540,7 @@ class DownloadPage(QWidget):
 
     def _fail_waiting(self, why):
         with self.lock:
-            waiting = [i for i in self.queue if i.state in ("wait", "look")]
+            waiting = [i for i in self.queue if i.state in ("wait", "look", "work")]
         for i in waiting:
             i.state, i.error = "failed", why
             self.bridge.changed.emit(i)
@@ -440,7 +566,6 @@ class DownloadPage(QWidget):
                 raise dlcore.Failed(tr("Не удалось скачать yt-dlp. Проверь интернет и попробуй ещё раз."))
 
     def _look(self, item, cancel):
-        item.state = "look"
         self.bridge.changed.emit(item)
         try:
             found = dlcore.probe(item.url, cancel)
@@ -457,7 +582,7 @@ class DownloadPage(QWidget):
             self.bridge.changed.emit(item)
             return
         with self.lock:
-            at = self.queue.index(item)
+            at = next(n for n, i in enumerate(self.queue) if i is item)
             self.queue[at:at + 1] = entries
         log.info("Скачать: плейлист %s — %d видео", item.url, len(entries))
         self.bridge.expanded.emit(item, entries)
@@ -496,6 +621,9 @@ class DownloadPage(QWidget):
         row = self.rows.get(id(item))
         if row is not None:
             self._fill(row, item)
+        if item.state in ("done", "had"):
+            self.row_pics.done.discard(item.path)        # тот же файл мог уже быть в другой строке
+            self.row_pics.timer.start()
         self._update_progress()
         self._update_buttons()
 
@@ -512,14 +640,13 @@ class DownloadPage(QWidget):
         if item.kind == "video" and item.quality != "best":
             what += " · " + tr("до {h}p", h=item.quality)
         row.setText(0, item.title or item.url)
-        row.setToolTip(0, item.url)
+        row.setToolTip(0, tr(item.error or "Не получилось скачать.") + ("\n" + item.tech if item.tech else "")
+                       if item.state == "failed" else item.url)
         row.setText(1, what)
         row.setText(2, dupcore.human_size(item.total) if item.total else "")
         row.setText(3, self.state_text(item))
-        row.setToolTip(3, tr(item.error or "Не получилось скачать.") + ("\n" + item.tech if item.tech else "")
-                       if item.state == "failed" else "")
-        color = {"failed": "danger", "done": "keep", "had": "muted", "stopped": "muted"}.get(item.state)
-        row.setForeground(3, QColor(self.colors[color]) if color else QColor(self.colors["text"]))
+        if row.treeWidget() is not None:                 # тексты — в скрытых столбцах: сама строка не перерисуется
+            self.tree.viewport().update(self.tree.visualItemRect(row))
 
     @staticmethod
     def state_text(item):
@@ -557,7 +684,6 @@ class DownloadPage(QWidget):
         self.bar.setValue(int(1000 * (len(finished) + part) / total))
         if self.busy and current is not None:
             self.step_text.setText(tr("Скачиваю {n} из {total}", n=num(len(finished) + 1), total=num(total)))
-            self.status.setText(current.title or current.url)
             self.title_changed.emit(tr("{app} — скачиваю, {pct}%", app=U.APP_TITLE,
                                        pct=int(100 * (len(finished) + part) / total)))
 
@@ -570,64 +696,63 @@ class DownloadPage(QWidget):
         had = sum(i.state == "had" for i in items)
         bad = sum(i.state == "failed" for i in items)
         stopped = any(i.state == "stopped" for i in items)
+        self.outcome = "" if stopped else "ok" if not bad else "warn" if got or had else "fail"
         parts = [tr("Скачано: {n}", n=num(got))]
         if had:
             parts.append(tr("уже было: {n}", n=num(had)))
         if bad:
-            parts.append(tr("не получилось: {n} — причина в строке", n=num(bad)))
+            parts.append(tr("не получилось: {n}", n=num(bad)))
         self.step_text.setText((tr("Остановлено.") + " " if stopped else "") + " · ".join(parts))
-        self.status.setText(tr("Файлы лежат в папке {folder}", folder=self.folder_path()) if got or had else "")
         self.bar.setValue(1000 if not stopped else self.bar.value())
         self._update_buttons()
 
     def _set_busy(self, busy):
         self.busy = busy
         if busy:
+            self.outcome = ""
             self.ticker.start()
         else:
             self.ticker.stop()
-        self.btn_stop.setEnabled(busy)
-        U.why(self.btn_stop, "" if busy else tr("Сейчас ничего не скачивается — останавливать нечего."))
+        self.btn_stop.setVisible(busy)
+        self.bar.setVisible(busy)
         self._update_buttons()
 
-    def _done_selected(self):
-        """Выбранные строки, у которых файл на месте (скачан или уже был)."""
-        out = []
-        for row in self.tree.selectedItems():
-            item = row.data(0, ITEM_ROLE)
-            if item.state in ("done", "had") and item.path and os.path.exists(item.path):
-                out.append(item)
-        return out
+    def _done(self, items=None):
+        """У кого файл на месте (скачан или уже был): из items или из всего списка."""
+        if items is None:
+            with self.lock:
+                items = list(self.queue)
+        return [i for i in items if i.state in ("done", "had") and i.path and os.path.exists(i.path)]
+
+    def _selected(self):
+        return [r.data(0, ITEM_ROLE) for r in self.tree.selectedItems()]
 
     def _update_buttons(self):
-        ready = self._done_selected()
-        why = "" if ready else tr("Выбери в списке скачанные файлы.")
-        for b in [self.btn_show, *self.btn_to.values()]:
-            b.setEnabled(bool(ready))
-            U.why(b, why)
         has_links = bool(self.links.toPlainText().strip())
         self.btn_start.setEnabled(has_links)
         U.why(self.btn_start, "" if has_links else tr("Сначала вставь ссылку."))
         self.btn_start.setText(tr("Добавить в очередь") if self.busy else tr("Скачать"))
         with self.lock:
             idle = [i for i in self.queue if i.state not in ("wait", "look", "work")]
-        self.btn_clear.setEnabled(bool(idle))
-        U.why(self.btn_clear, "" if idle else tr("Убирать нечего — список пуст или всё ещё скачивается."))
+            some = bool(self.queue)
+        self.head.setVisible(some or self.busy)
+        self.btn_clear.setVisible(bool(idle))
+        self.btn_all.setVisible(bool(self._done(idle)))
 
     def clear_list(self):
-        with self.lock:
-            keep = [i for i in self.queue if i.state in ("wait", "look", "work")]
-            gone = [i for i in self.queue if i not in keep]
-            self.queue[:] = keep
-        for i in gone:
+        self.remove(list(self.queue))
+
+    def _forget(self, items):
+        """Строки этих видео — из списка (из очереди их уже убрали)."""
+        for i in items:
             row = self.rows.pop(id(i), None)
+            self.dropped.discard(id(i))
+            self._last_emit.pop(id(i), None)
             if row is not None:
                 self.tree.takeTopLevelItem(self.tree.indexOfTopLevelItem(row))
-        if not keep:
-            self.stack.setCurrentIndex(0)
-            self.bar.setValue(0)
-            self.step_text.setText(tr("Вставь ссылку и нажми «Скачать»."))
-            self.status.setText("")
+        if not self.queue:
+            self._place(True)
+            self.step_text.setText("")
         self._update_buttons()
 
     def refresh(self):
@@ -639,24 +764,122 @@ class DownloadPage(QWidget):
         if item and item.state in ("done", "had") and os.path.exists(item.path):
             U.open_file(item.path)
 
-    def _menu(self, pos):
+    # ---------- картинки и кнопки в строках
+
+    @staticmethod
+    def _pic_path(row):
+        item = row.data(0, ITEM_ROLE)
+        return item.path if item.kind == "video" and item.state in ("done", "had") else ""
+
+    def _rows_of(self, path):
+        return [row for row in self.rows.values() if self._pic_path(row) == path]
+
+    def _hit(self, pos):
+        """(видео, кнопка строки) под мышью; None — не над строкой или не над кнопкой."""
         row = self.tree.itemAt(pos)
         if row is None:
-            return
+            return None, None
         item = row.data(0, ITEM_ROLE)
+        return item, self.row_look.button_at(self.tree.visualItemRect(row), item, pos)
+
+    def eventFilter(self, obj, ev):
+        kind = ev.type()
+        if kind in (QEvent.MouseMove, QEvent.Leave):
+            item, b = self._hit(ev.position().toPoint()) if kind == QEvent.MouseMove else (None, None)
+            hot = (id(item), b[0]) if b else (0, "")
+            if hot != self.row_look.hot:
+                self.row_look.hot = hot
+                obj.setCursor(Qt.PointingHandCursor if b else Qt.ArrowCursor)
+                obj.update()
+        elif kind in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick) and ev.button() == Qt.LeftButton:
+            item, b = self._hit(ev.position().toPoint())
+            self._pressed = (id(item), b[0]) if b else None
+            return b is not None                         # кнопка строки: выделение не меняем
+        elif kind == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton and getattr(self, "_pressed", None):
+            item, b = self._hit(ev.position().toPoint())
+            was, self._pressed = self._pressed, None
+            if b and was == (id(item), b[0]):
+                self.act(b[0], item, ev.globalPosition().toPoint())
+            return True
+        elif kind == QEvent.ToolTip:
+            _item, b = self._hit(ev.pos())
+            if b:
+                QToolTip.showText(ev.globalPos(), b[3], obj)
+                return True
+        return False
+
+    def act(self, key, item, at=None):
+        """Кнопка строки: drop / show / more / again."""
+        if key == "drop":
+            self.drop(item)
+        elif key == "show":
+            U.reveal(item.path)
+        elif key == "again":
+            self.retry([item])
+        else:
+            self.row_menu(item).exec(at)
+
+    def drop(self, item):
+        """Крестик: ждёт очереди — убрать из списка, уже скачивается — остановить только его."""
+        with self.lock:
+            waiting = item.state == "wait"
+            if waiting:
+                self.queue[:] = [i for i in self.queue if i is not item]     # одинаковые ссылки — разные строки
+        if waiting:
+            self._forget([item])
+            self._update_progress()
+            self._update_buttons()
+        elif item.state in ("work", "look"):
+            self.dropped.add(id(item))
+
+    def remove(self, items):
+        """Из списка; файлы остаются."""
+        with self.lock:
+            gone = [i for i in items if i.state not in ("wait", "look", "work")]
+            self.queue[:] = [i for i in self.queue if not any(i is g for g in gone)]
+        self._forget(gone)
+        self._update_buttons()
+
+    def _send_menu(self, menu, items):
+        for key, name in SEND.items():
+            menu.addAction(tr(name), lambda k=key: self.send.emit(k, [i.path for i in self._done(items)]))
+
+    def _all_menu(self):
         menu = QMenu(self)
-        if item.state in ("done", "had") and os.path.exists(item.path):
+        self._send_menu(menu, None)
+        menu.exec(self.btn_all.mapToGlobal(QPoint(0, self.btn_all.height() + 6)))
+
+    def row_menu(self, item):
+        """Что можно сделать со строкой; строка среди выделенных — со всеми выделенными."""
+        items = self._selected()
+        if not any(i is item for i in items):
+            items = [item]
+        menu = QMenu(self)
+        if self._done([item]):
             menu.addAction(tr("Открыть"), lambda: self._open(item))
             menu.addAction(tr("Показать в папке"), lambda: U.reveal(item.path))
+        if self._done(items):
+            menu.addSeparator()
+            self._send_menu(menu, items)
+            menu.addSeparator()
         if item.state in ("failed", "stopped"):
-            menu.addAction(tr("Скачать ещё раз"), lambda: self.retry([r.data(0, ITEM_ROLE)
-                                                                       for r in self.tree.selectedItems()]))
+            menu.addAction(tr("Скачать ещё раз"), lambda: self.retry(items))
+        if item.state in ("wait", "look", "work"):
+            menu.addAction(self.row_look.buttons(item)[0][3], lambda: self.drop(item))
+        else:
+            menu.addAction(tr("Убрать из списка"), lambda: self.remove(items))
         menu.addAction(tr("Скопировать ссылку"), lambda: QGuiApplication.clipboard().setText(item.url))
-        menu.exec(self.tree.viewport().mapToGlobal(pos))
+        return menu
+
+    def _menu(self, pos):
+        row = self.tree.itemAt(pos)
+        if row is not None:
+            self.row_menu(row.data(0, ITEM_ROLE)).exec(self.tree.viewport().mapToGlobal(pos))
 
     def retry(self, items):
         again = [i for i in items if i.state in ("failed", "stopped")]
         for i in again:
+            self.dropped.discard(id(i))
             i.state, i.error, i.tech, i.percent, i.speed, i.eta = "wait", "", "", 0.0, 0.0, -1
             self._changed(i)
         if again and not self.busy:

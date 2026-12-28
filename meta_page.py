@@ -4,32 +4,35 @@ import os
 import threading
 import time
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QFileDialog, QFrame, QGridLayout,
-                               QHBoxLayout, QHeaderView, QLineEdit, QMenu, QProgressBar, QPushButton, QSplitter,
-                               QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
+                               QLineEdit, QMenu, QProgressBar, QPushButton, QSizePolicy, QSplitter, QStackedWidget,
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import compcore
 import dupcore
 import metacore
+import start_page
 import ui_util as U
 from compress_page import Picture, Previews, WrapLabel
-from dups_page import LOAD_NAMES, RowTint, StepClock, _problems_text
+from dups_page import RowTint, StepClock, _problems_text
+from glyphs import GlyphButton
 from i18n import num, plural, tr
 from logs import log
+from thumbs import TreePics
 
 FILE_ROLE = Qt.UserRole
 PRESETS = {"all": "Всё", "place": "Только место", "custom": "Свой набор"}
 SHORT = {"place": "место", "camera": "камера", "time": "время", "author": "автор", "thumb": "превью",
          "other": "прочее"}
-OUTPUTS = {"replace": "Заменить оригиналы", "copies": "Сохранить копии в папку"}
+OUTPUTS = {"replace": "Заменить оригиналы", "copies": "Копии в папку"}
+PIC = 40                    # картинка в строке списка
 
 
 def EMPTY_TEXT():
-    return tr("Здесь появятся фото и видео, в которых есть что убрать: геометка, камера, время, автор.\n\n"
-              "Программа ничего не пересжимает — меняются только служебные записи файла. Сначала проверь "
-              "список и «было → стало», потом нажми кнопку внизу.")
+    return tr("Здесь появятся фото и видео, в которых есть что убрать: место съёмки, камера, время, автор.\n\n"
+              "Сами фото и видео не меняются — только служебные записи внутри файла.")
 
 
 def what_text(item, groups):
@@ -50,9 +53,10 @@ class Bridge(QObject):
 
 
 class MetaPage(QWidget):
+    outcome = ""                      # чем кончилась последняя работа: ok, warn (не всё вышло), fail; "" — нечего сказать
     title_changed = Signal(str)
-    go_settings = Signal()
     settings_changed = Signal()
+    FOLDER_KEY, RECENT_KEY = "meta_folder", "meta_recent"
 
     def __init__(self, cfg, colors):
         super().__init__(objectName="page")
@@ -81,140 +85,99 @@ class MetaPage(QWidget):
         self.ticker = QTimer(self, interval=1000)
         self.ticker.timeout.connect(self._tick)
         self._build()
-        self.set_load_text()
         self._set_busy(False)
 
     # ---------- раскладка
 
     def _build(self):
-        root = QVBoxLayout(self)
-        root.setContentsMargins(28, 20, 28, 20)
-        root.setSpacing(16)
-        root.addWidget(U.label(tr("Метаданные фото и видео"), "title"))
-
-        card, cl = U.card()
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(10)
-        grid.setColumnMinimumWidth(0, 96)
-        grid.addWidget(U.label(tr("Папка"), "strong"), 0, 0)
+        self.setProperty("roomy", True)                  # шрифт крупнее
+        root = start_page.wrap(self)
+        top = QHBoxLayout()
+        top.setSpacing(8)
         self.folder = QLineEdit(self.cfg.get("meta_folder") or self.cfg.get("last_folder", ""))
         self.folder.setPlaceholderText(tr("Например, E:\\ или C:\\Users\\Имя\\Pictures"))
         self.folder.returnPressed.connect(self.start)
         self.folder.setAcceptDrops(False)        # файлы бросают на окно целиком — поле их не перехватывает
         self.folder.textEdited.connect(lambda _t: self.use_files(None))
-        frow = QHBoxLayout()
-        frow.setSpacing(8)
-        frow.addWidget(self.folder, 1)
+        top.addWidget(self.folder, 1)
         self.files_note = U.label("", "strong")
-        frow.addWidget(self.files_note, 1)
+        top.addWidget(self.files_note, 1)
         self.files_reset = QPushButton(tr("Сбросить"), objectName="link")
         self.files_reset.setToolTip(tr("Снова проверять папку из поля"))
         self.files_reset.clicked.connect(lambda: self.use_files(None))
-        frow.addWidget(self.files_reset)
-        choose = QPushButton(tr("Выбрать…"))
+        top.addWidget(self.files_reset)
+        self.btn_recent = start_page.recent_button(self)
+        top.addWidget(self.btn_recent)
+        choose = GlyphButton(self.colors, "folder", tr("Папка…"))
         choose.clicked.connect(self.choose)
-        frow.addWidget(choose)
-        grid.addLayout(frow, 0, 1)
-
-        grid.addWidget(U.label(tr("Убрать"), "strong"), 1, 0)
-        prow = QHBoxLayout()
-        prow.setSpacing(8)
-        self.preset_group = QButtonGroup(self)
-        self.preset_btns = {}
-        for key, title in PRESETS.items():
-            b = QPushButton(tr(title), objectName="chip", checkable=True)
-            self.preset_group.addButton(b)
-            b.toggled.connect(lambda on, k=key: on and self._preset_picked(k))
-            prow.addWidget(b)
-            self.preset_btns[key] = b
-        prow.addSpacing(8)
-        prow.addWidget(U.label(tr("Поворот и цвет остаются всегда. Без пересжатия."),
-                               "muted"), 1)
-        grid.addLayout(prow, 1, 1)
-        checks = QGridLayout()
-        checks.setHorizontalSpacing(24)
-        checks.setVerticalSpacing(6)
-        self.checks = {}
-        saved = set(self.cfg.get("meta_groups") or metacore.GROUPS)
-        for i, key in enumerate(metacore.GROUPS):
-            c = QCheckBox(tr(metacore.GROUPS[key]))
-            c.setChecked(key in saved)
-            c.toggled.connect(self._checks_changed)
-            checks.addWidget(c, i // 3, i % 3)
-            self.checks[key] = c
-        checks.setColumnStretch(3, 1)
-        grid.addLayout(checks, 2, 1)
-
-        grid.addWidget(U.label(tr("Результат"), "strong"), 3, 0)
-        orow = QHBoxLayout()
-        orow.setSpacing(8)
-        self.output_group = QButtonGroup(self)
-        self.output_btns = {}
-        for key, title in OUTPUTS.items():
-            b = QPushButton(tr(title), objectName="chip", checkable=True)
-            self.output_group.addButton(b)
-            b.toggled.connect(lambda on, k=key: on and self._output_picked(k))
-            orow.addWidget(b)
-            self.output_btns[key] = b
-        orow.addSpacing(8)
-        self.copies = QLineEdit(self.cfg.get("meta_copies", ""))
-        self.copies.setAcceptDrops(False)
-        self.copies.textEdited.connect(self._copies_edited)
-        orow.addWidget(self.copies, 1)
-        self.copies_choose = QPushButton(tr("Выбрать…"))
-        self.copies_choose.clicked.connect(self.choose_copies)
-        orow.addWidget(self.copies_choose)
-        self.output_note = U.label("", "muted")
-        orow.addWidget(self.output_note, 1)
-        grid.addLayout(orow, 3, 1)
-        cl.addLayout(grid)
-
-        act = QHBoxLayout()
-        act.setSpacing(8)
-        self.load_text = U.label("", "muted")
-        act.addWidget(self.load_text)
-        change = QPushButton(tr("Изменить"), objectName="link")
-        change.clicked.connect(self.go_settings.emit)
-        act.addWidget(change)
-        act.addStretch()
+        top.addWidget(choose)
+        self.btn_files = QPushButton(tr("Файлы…"))
+        self.btn_files.clicked.connect(self.choose_files)
+        top.addWidget(self.btn_files)
+        self._build_what()
+        top.addWidget(self.what_btn)
+        self.out_btn, self.output_btns = U.choice(self, self.colors, [(k, tr(v)) for k, v in OUTPUTS.items()],
+                                                  self._output_picked, tr("Что сделать с файлами"))
+        top.addWidget(self.out_btn)
         self.btn_stop = QPushButton(tr("Остановить"))
         self.btn_stop.clicked.connect(self.stop)
-        act.addWidget(self.btn_stop)
+        top.addWidget(self.btn_stop)
         self.btn_start = QPushButton(tr("Проверить файлы"), objectName="accent")
         self.btn_start.clicked.connect(self.start)
-        act.addWidget(self.btn_start)
-        cl.addLayout(act)
-        root.addWidget(card)
+        top.addWidget(self.btn_start)
+        root.addLayout(top)
 
-        prog = QVBoxLayout()
-        prog.setSpacing(6)
-        top = QHBoxLayout()
-        self.step_text = U.label(tr("Выбери папку и что убрать, и нажми «Проверить файлы»."), "strong")
-        top.addWidget(self.step_text)
-        top.addStretch()
+        self.copies_row = QWidget()                      # только для «Копии в папку»
+        crow = QHBoxLayout(self.copies_row)
+        crow.setContentsMargins(0, 0, 0, 0)
+        crow.setSpacing(8)
+        crow.addWidget(U.label(tr("Куда сложить копии"), "muted"))
+        self.copies = QLineEdit(self.cfg.get("meta_copies", ""))
+        self.copies.setAcceptDrops(False)
+        self.copies.setPlaceholderText(tr("Папка для очищенных копий"))
+        self.copies.textEdited.connect(self._copies_edited)
+        crow.addWidget(self.copies, 1)
+        self.copies_choose = QPushButton(tr("Выбрать…"))
+        self.copies_choose.clicked.connect(self.choose_copies)
+        crow.addWidget(self.copies_choose)
+        root.addWidget(self.copies_row)
+
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self.step_text = U.label(tr("Выбери папку и нажми «Проверить файлы»"), "h2")
+        head.addWidget(self.step_text)
         self.elapsed = U.label("", "muted")
-        top.addWidget(self.elapsed)
-        prog.addLayout(top)
+        head.addWidget(self.elapsed)
+        head.addStretch()
+        self.btn_skipped = QPushButton(objectName="link")
+        self.btn_skipped.clicked.connect(self.show_skipped)
+        self.btn_skipped.hide()
+        head.addWidget(self.btn_skipped)
+        self.btn_errors = QPushButton(objectName="link")
+        self.btn_errors.clicked.connect(self.show_errors)
+        self.btn_errors.hide()
+        head.addWidget(self.btn_errors)
+        self.btn_mark_all = QPushButton(tr("Отметить все"))
+        self.btn_mark_all.clicked.connect(lambda: self._mark_all(True))
+        head.addWidget(self.btn_mark_all)
+        self.btn_unmark = QPushButton(tr("Снять отметки"))
+        self.btn_unmark.clicked.connect(lambda: self._mark_all(False))
+        head.addWidget(self.btn_unmark)
+        root.addLayout(head)
         self.bar = QProgressBar(textVisible=False, maximum=1000)
-        prog.addWidget(self.bar)
+        root.addWidget(self.bar)
         self.status = WrapLabel("", "muted")
         self.status.hide()
-        prog.addWidget(self.status)
-        self.summary = U.label("", "strong")
-        prog.addWidget(self.summary)
-        root.addLayout(prog)
+        root.addWidget(self.status)
 
         split = QSplitter(Qt.Horizontal)
         split.setChildrenCollapsible(False)
-        split.setHandleWidth(16)
+        split.setHandleWidth(28)
         self.stack = QStackedWidget()
         self.empty = U.label(EMPTY_TEXT(), "empty")
         self.empty.setAlignment(Qt.AlignCenter)
         self.empty.setWordWrap(True)
-        empty_box, eb = U.card()
-        eb.addWidget(self.empty)
-        self.stack.addWidget(empty_box)
+        self.stack.addWidget(self.empty)
         self.tree = QTreeWidget()
         self.tree.setColumnCount(4)
         self.tree.setHeaderLabels([tr("Убрать"), tr("Файл"), tr("Что уберётся"), tr("Где лежит")])
@@ -229,34 +192,28 @@ class MetaPage(QWidget):
         hdr.setStretchLastSection(True)
         hdr.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         hdr.setSectionResizeMode(0, QHeaderView.Fixed)
-        for col, w in enumerate((84, 180, 260)):
+        for col, w in enumerate((76, 220, 270)):
             self.tree.setColumnWidth(col, w)
         self.tree.itemChanged.connect(self._item_changed)
         self.tree.currentItemChanged.connect(lambda cur, _p: self.show_item(cur.data(1, FILE_ROLE) if cur else None))
         self.tree.itemDoubleClicked.connect(lambda it, col: col and U.open_file(it.data(1, FILE_ROLE).path))
         self.stack.addWidget(self.tree)
+        self.stack.installEventFilter(self)
+        self.row_pics = TreePics(self.tree, PIC, 1, lambda it: it.data(1, FILE_ROLE).path,
+                                 lambda path: self.tree_items.get(path))
         split.addWidget(self.stack)
 
-        side, sl = U.card(margins=(16, 14, 16, 14), spacing=10)
-        stop = QHBoxLayout()
-        stop.addWidget(U.label(tr("Было → стало"), "h2"))
-        stop.addStretch()
-        self.side_name = U.label("", "muted")
-        stop.addWidget(self.side_name)
-        sl.addLayout(stop)
-        self.side_hint = WrapLabel(tr("Выбери файл в списке — здесь будет всё, что в нём записано, и что из этого "
-                                      "уберётся."), "muted")
-        self.side_hint.setAlignment(Qt.AlignLeft | Qt.AlignTop)   # растянута на свободное место — текст наверху
-        sl.addWidget(self.side_hint, 1)
-        self.side_layout = sl
-        self.side_body = QWidget()
-        body = QVBoxLayout(self.side_body)
+        side = QWidget()
+        body = QVBoxLayout(side)
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(10)
         self.pic = Picture("", self.colors)
         self.pic.setMinimumWidth(140)
-        self.pic.setFixedHeight(130)                 # главное справа — поля; превью только напоминает, что за файл
+        self.pic.setFixedHeight(130)
         body.addWidget(self.pic)
+        self.side_name = U.label("", "h2")
+        self.side_name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        body.addWidget(self.side_name)
         self.fields = QTreeWidget()
         self.fields.setColumnCount(3)
         self.fields.setHeaderLabels([tr("Поле"), tr("Значение"), tr("После")])
@@ -272,33 +229,21 @@ class MetaPage(QWidget):
         fh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         self.fields.setColumnWidth(0, 170)
         body.addWidget(self.fields, 1)
-        sl.addWidget(self.side_body, 1)
         side.setMinimumWidth(360)
         side.installEventFilter(self)
         self.side = side
+        self.stack.currentChanged.connect(lambda i: self.side.setVisible(i != 0))      # показывать нечего — прячем
         split.addWidget(side)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
-        split.setSizes([640, 560])
+        split.setSizes([740, 460])
         self.split = split
         root.addWidget(split, 1)
 
         bottom = QHBoxLayout()
-        bottom.setSpacing(10)
-        mark_all = QPushButton(tr("Отметить все"))
-        mark_all.clicked.connect(lambda: self._mark_all(True))
-        bottom.addWidget(mark_all)
-        unmark = QPushButton(tr("Снять все отметки"))
-        unmark.clicked.connect(lambda: self._mark_all(False))
-        bottom.addWidget(unmark)
-        self.btn_skipped = QPushButton()
-        self.btn_skipped.clicked.connect(self.show_skipped)
-        self.btn_skipped.hide()
-        bottom.addWidget(self.btn_skipped)
-        self.btn_errors = QPushButton()
-        self.btn_errors.clicked.connect(self.show_errors)
-        self.btn_errors.hide()
-        bottom.addWidget(self.btn_errors)
+        bottom.setSpacing(16)
+        self.output_note = U.label("", "muted")
+        bottom.addWidget(self.output_note)
         bottom.addStretch()
         self.btn_go = QPushButton(objectName="danger")
         self.btn_go.clicked.connect(self.run_marked)
@@ -309,19 +254,81 @@ class MetaPage(QWidget):
         self.preset_btns[preset if preset in PRESETS else "all"].setChecked(True)
         out = self.cfg.get("meta_output", "replace")
         self.output_btns[out if out in OUTPUTS else "replace"].setChecked(True)
+        self._show_what()
         self.show_item(None)
         self.use_files(None)
+        self.side.hide()
+        self.start_page = start_page.StartPage(
+            self, "meta", tr("Что фото расскажут о тебе?"),
+            tr("Место, время, телефон, автор. Покажу, что записано, и уберу лишнее"), (self.what_btn, self.out_btn))
+        self.pages.insertWidget(0, self.start_page)
+        self.pages.setCurrentIndex(0)
 
-    PIC_ROOM = 320          # ниже этого правой панели превью не показываем: место — таблице полей
+    def show_work(self):
+        """Папку или файлы выбрали — к списку; проверка — по кнопке."""
+        self.pages.setCurrentIndex(1)
+
+    def recent_text(self, r):
+        return tr("убирать нечего") if not r["n"] else \
+            tr("очищено файлов: {n}", n=num(r["n"])) if r["done"] else tr("есть что убрать: {n}", n=num(r["n"]))
+
+    def _build_what(self):
+        """Список «что убрать»: два готовых набора и галочки по отдельности. Кнопка говорит, что выбрано."""
+        self.what_popup = U.Popup(self, self.colors)
+        lay = self.what_popup.lay
+        self.preset_group = QButtonGroup(self)
+        self.preset_btns = {}
+        for key, title in PRESETS.items():
+            b = U.PopupPick(tr(title))
+            self.preset_group.addButton(b)
+            b.toggled.connect(lambda on, k=key: on and self._preset_picked(k))
+            b.clicked.connect(self.what_popup.hide)
+            lay.addWidget(b)
+            self.preset_btns[key] = b
+        self.preset_btns["custom"].hide()                # свой набор получается сам, когда меняют галочки
+        line = QFrame(objectName="line")
+        line.setFixedHeight(1)
+        lay.addWidget(line)
+        self.checks = {}
+        saved = set(self.cfg.get("meta_groups") or metacore.GROUPS)
+        for key, title in metacore.GROUPS.items():
+            c = U.PopupRow(tr(title))
+            c.setChecked(key in saved)
+            c.toggled.connect(self._checks_changed)
+            lay.addWidget(c)
+            self.checks[key] = c
+        note = WrapLabel(tr("Поворот и цвет остаются всегда."), "muted")
+        note.setFixedWidth(300)
+        note.setContentsMargins(10, 4, 10, 8)
+        lay.addWidget(note)
+        self.what_btn = GlyphButton(self.colors, "chevron", " ", right=True)
+        self.what_btn.setToolTip(tr("Что убрать"))
+        self.what_btn.popup = self.what_popup
+        self.what_btn.clicked.connect(lambda: self.what_popup.toggle_at(self.what_btn))
+
+    def _show_what(self):
+        n, preset = len(self.groups()), self.preset()
+        self.what_btn.setText(tr("Что убрать") if not n else tr("Убрать всё") if preset == "all" else
+                              tr("Только место") if preset == "place" else tr("Свой набор: {n}", n=n))
+        self.what_btn.updateGeometry()
+
+    DIR_ROOM = 660                     # уже этого «Где лежит» не помещается: путь — в подсказке у имени
+    PIC_ROOM, PIC_BIG = 320, 520       # ниже первого превью не показываем (место — таблице), выше второго — крупнее
 
     def eventFilter(self, obj, ev):
         if obj is getattr(self, "side", None) and ev.type() == ev.Type.Resize:
+            self.pic.setFixedHeight(220 if obj.height() >= self.PIC_BIG else 130)
             self.pic.setVisible(obj.height() >= self.PIC_ROOM)
+            self.fields.setColumnWidth(0, 205 if obj.width() >= 440 else 170)
+            self._show_name()
+        elif obj is getattr(self, "stack", None) and ev.type() == ev.Type.Resize:
+            self.tree.setColumnHidden(3, obj.width() < self.DIR_ROOM)
         return False
 
-    def set_load_text(self):
-        self.load_text.setText(tr("Нагрузка на компьютер: {name}",
-                                  name=tr(LOAD_NAMES[self.cfg.get("load", "gentle")])))
+    def _show_name(self):
+        name = os.path.basename(self.current.path) if self.current is not None else ""
+        self.side_name.setText(self.side_name.fontMetrics().elidedText(name, Qt.ElideMiddle, self.side.width() - 4))
+        self.side_name.setToolTip(self.current.path if self.current is not None else "")
 
     # ---------- что убрать и куда
 
@@ -359,6 +366,7 @@ class MetaPage(QWidget):
         self._selection_changed()
 
     def _selection_changed(self):
+        self._show_what()
         self.cfg["meta_groups"] = sorted(self.groups())
         self.settings_changed.emit()
         self._update_counts()
@@ -367,13 +375,11 @@ class MetaPage(QWidget):
 
     def _output_picked(self, key):
         copies = key == "copies"
-        self.copies.setVisible(copies)
-        self.copies_choose.setVisible(copies)
-        self.output_note.setVisible(not copies)
-        self.output_note.setText(tr("Оригиналы — в Корзину; имена и даты те же."))
+        self.copies_row.setVisible(copies)
+        self.output_note.setText(tr("Оригиналы не изменятся.") if copies else
+                                 tr("Оригиналы уйдут в Корзину; имена и даты файлов те же."))
         if copies and not self.copies.text().strip():
             self._suggest_copies()
-        self.copies.setPlaceholderText(tr("Папка для очищенных копий"))
         self.cfg["meta_output"] = key
         self.settings_changed.emit()
         self._update_summary()
@@ -401,6 +407,13 @@ class MetaPage(QWidget):
         if d:
             self.use_folder(d)
 
+    def choose_files(self):
+        """Не папка, а отдельные файлы — один или несколько."""
+        at = os.path.dirname(self.drop_files[0]) if self.drop_files else self.folder.text()
+        paths = U.pick_files(self, tr("Какие файлы проверить"), at, metacore.EXTS)
+        if paths:
+            self.use_files(paths)
+
     def choose_copies(self):
         d = QFileDialog.getExistingDirectory(self, tr("Папка для очищенных копий"), self.copies.text() or "")
         if d:
@@ -410,27 +423,22 @@ class MetaPage(QWidget):
     def use_folder(self, path):
         self.use_files(None)
         self.folder.setText(os.path.normpath(path))
+        self.show_work()
         if self.output() == "copies" and not self.cfg.get("meta_copies"):
             self._suggest_copies()
         self.btn_start.setFocus()
 
     def use_files(self, paths):
-        """Проверить именно перетащенные файлы и папки (None — снова папку из поля)."""
+        """Проверить именно эти файлы и папки: выбранные или перетащенные (None — снова папку из поля)."""
         self.drop_files = [os.path.normpath(p) for p in paths] if paths else None
         on = self.drop_files is not None
         self.folder.setVisible(not on)
         self.files_note.setVisible(on)
         self.files_reset.setVisible(on)
         if on:
-            dirs = sum(os.path.isdir(p) for p in self.drop_files)
-            files = len(self.drop_files) - dirs
-            parts = []
-            if files:
-                parts.append(f"{num(files)} {plural(files, 'файл|файла|файлов', 'file|files')}")
-            if dirs:
-                parts.append(f"{num(dirs)} {plural(dirs, 'папка|папки|папок', 'folder|folders')}")
-            self.files_note.setText(tr("Перетащено: {what}", what=", ".join(parts)))
+            self.files_note.setText(U.picked_text(self.drop_files))
             self.files_note.setToolTip("\n".join(self.drop_files[:30]))
+            self.show_work()
             self.btn_start.setFocus()
 
     # ---------- проверка файлов
@@ -438,20 +446,24 @@ class MetaPage(QWidget):
     def start(self):
         if self.busy:
             return
+        self.show_work()
         if self.drop_files:
             root = [p for p in self.drop_files if os.path.exists(p)]
             if not root:
-                U.warn(self, tr("Перетащенных файлов больше нет на месте."))
+                U.warn(self, tr("Этих файлов больше нет на месте."))
                 return
             self.scan_root = self._base_folder()
         else:
             root = self.folder.text().strip().strip('"')
             if not root or not os.path.isdir(root):
-                U.warn(self, tr("Такой папки нет. Нажми «Выбрать…» и укажи папку."))
+                U.warn(self, tr("Такой папки нет. Нажми «Папка…» и укажи папку."))
                 return
             self.cfg["meta_folder"] = root
             self.settings_changed.emit()
             self.scan_root = os.path.abspath(root)
+        if not self.groups():
+            U.warn(self, tr("Отметь, что убрать."))
+            return
         if not compcore.tool("ffprobe"):
             log.warning("Метаданные: нет ffprobe — видео пропускаются при очистке")
         self.items, self.shown, self.marked, self.pending = [], [], set(), []
@@ -538,6 +550,8 @@ class MetaPage(QWidget):
 
     def _failed(self, text):
         self._set_busy(False)
+        self.outcome = "fail"
+        self.row_pics.reset()
         self.title_changed.emit(U.APP_TITLE)
         U.warn(self, tr("Работа прервалась из-за ошибки:\n{text}", text=text))
 
@@ -556,29 +570,23 @@ class MetaPage(QWidget):
         self.bar.setValue(0 if res.cancelled else 1000)
         self.marked = set()
         self.refresh(mark_new=True)
+        if res.cancelled:
+            self.step_text.setText(tr("Проверка остановлена"))
+        elif self.drop_files is None:
+            start_page.remember(self, self.scan_root, len(self.shown))
         skipped = [i for i in res.items if i.skip]
+        self.outcome = "" if res.cancelled else "warn" if skipped or res.errors else "ok"
         log.info("Метаданные: прочитано %d за %s, есть что убрать %d, не прочитано %d, ошибок %d",
                  res.files_seen, took, len(self.shown), len(skipped), len(res.errors))
         for i in skipped[:100]:
             log.info("   не прочитан: %s — %s", i.path, i.skip)
-        seen = ""                                   # сколько прочитано — в итоге под полосой; здесь только особое
+        seen = ""                                   # сколько прочитано — в заголовке; здесь только особое
         if res.cloud_skipped:
             seen += tr(" Пропущено файлов, которые лежат только в облаке или на телефоне: {n} — их пришлось "
                        "бы скачивать.", n=num(res.cloud_skipped))
         if res.unsupported:
-            seen += tr(" Перетащенных файлов другого типа: {n} — их программа не читает.", n=num(res.unsupported))
-        if res.cancelled:
-            self.step_text.setText(tr("Проверка остановлена.") + (tr(" Прочитанное — в списке.") if self.shown else ""))
-            self._set_status(tr("Прошло {t}.", t=took))
-        elif not self.shown:
-            self.step_text.setText(tr("Готово за {t}. Убирать нечего.", t=took))
-            self._set_status(seen.strip())
-        else:
-            self.step_text.setText(tr("Готово за {t}. Проверь список и «было → стало» и нажми кнопку внизу.", t=took))
-            self._set_status(seen.strip())
-        if not self.shown:
-            self.empty.setText(tr("В этих файлах нет ничего из выбранного.") if res.files_seen
-                               else tr("Подходящих фото и видео тут нет."))
+            seen += tr(" Файлов другого типа: {n} — их программа не читает.", n=num(res.unsupported))
+        self._set_status(seen.strip())
         if skipped:
             self.btn_skipped.setText(tr("Не прочитались: {n}", n=num(len(skipped))))
             self.btn_skipped.show()
@@ -588,18 +596,19 @@ class MetaPage(QWidget):
 
     def _set_busy(self, busy):
         self.busy = busy
+        if busy:
+            self.outcome = ""
         self.btn_start.setEnabled(not busy)
         self.btn_stop.setEnabled(busy)
         U.why(self.btn_start, tr("Уже работаю — дождись конца или нажми «Остановить».") if busy else "")
         U.why(self.btn_stop, "" if busy else tr("Сейчас ничего не идёт — останавливать нечего."))
+        self.btn_start.setVisible(not busy)      # одна главная кнопка: «Проверить файлы» или «Остановить»
+        self.btn_stop.setVisible(busy)
+        self.bar.setVisible(busy)
         later = tr("Это можно поменять, когда работа закончится.") if busy else ""
-        for b in list(self.preset_btns.values()) + list(self.output_btns.values()) + list(self.checks.values()):
+        for b in (self.what_btn, self.out_btn, self.copies, self.copies_choose):
             b.setEnabled(not busy)
             U.why(b, later)
-        self.copies.setEnabled(not busy)
-        self.copies_choose.setEnabled(not busy)
-        U.why(self.copies, later)
-        U.why(self.copies_choose, later)
         if not busy:
             self.ticker.stop()
         self._update_summary()
@@ -623,6 +632,8 @@ class MetaPage(QWidget):
         row = QTreeWidgetItem(["", os.path.basename(it.path), short, self.short_dir(it.path)])
         row.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
         row.setData(1, FILE_ROLE, it)
+        row.setSizeHint(0, QSize(0, PIC + 12))
+        row.setIcon(1, self.row_pics.blank)
         row.setToolTip(1, it.path)
         row.setToolTip(2, full)
         if partly:
@@ -649,6 +660,7 @@ class MetaPage(QWidget):
             self.tree.blockSignals(False)
             self.tree.setUpdatesEnabled(True)
             self._updating = False
+        self.row_pics.reset()
         self.stack.setCurrentIndex(1 if self.shown else 0)
         if keep in self.tree_items:
             self.tree.setCurrentItem(self.tree_items[keep])
@@ -658,6 +670,23 @@ class MetaPage(QWidget):
             self.show_item(None)
         self._update_counts()
         self._update_summary()
+        if self.result is not None and not self.busy:
+            self._show_total()
+
+    def _show_total(self):
+        """Заголовок и слова пустого списка — по прочитанному и по тому, что сейчас выбрано убрать."""
+        n = len(self.items)
+        self.elapsed.setText(tr("из {n} {files}", n=num(n), files=plural(n, "файла|файлов|файлов", "file|files"))
+                             if n else "")
+        if not self.groups():
+            self.step_text.setText(tr("Отметь, что убрать."))
+            self.empty.setText(tr("Отметь, что убрать."))
+        elif self.shown:
+            self.step_text.setText(tr("Есть что убрать: {n}", n=num(len(self.shown))))
+        else:
+            self.step_text.setText(tr("Убирать нечего"))
+            self.empty.setText(tr("В этих файлах нет ничего из выбранного.") if n else
+                               tr("Подходящих фото и видео тут нет."))
 
     def _update_counts(self):
         """У галочек — в скольких файлах есть что убрать из этой группы."""
@@ -710,10 +739,8 @@ class MetaPage(QWidget):
             U.why(self.btn_go, tr("Сначала нажми «Проверить файлы» — пока убирать нечего."))
         else:
             U.why(self.btn_go, tr("Отметь галочкой хотя бы один файл в списке."))
-        self.summary.setVisible(bool(self.items))
-        if self.items:
-            self.summary.setText(tr("Прочитано: {seen}  ·  есть что убрать: {shown}  ·  отмечено: {n}",
-                                    seen=num(len(self.items)), shown=num(len(self.shown)), n=num(n)))
+        for b in (self.btn_go, self.output_note, self.btn_mark_all, self.btn_unmark):
+            b.setVisible(bool(self.shown))
 
     def _menu(self, pos):
         row = self.tree.itemAt(pos)
@@ -739,13 +766,10 @@ class MetaPage(QWidget):
 
     def show_item(self, it):
         self.current = it
-        on = it is not None
-        self.side_hint.setVisible(not on)
-        self.side_body.setVisible(on)
-        if not on:
-            self.side_name.setText("")
+        self._show_name()
+        if it is None:
+            self.fields.clear()
             return
-        self.side_name.setText(self.side_name.fontMetrics().elidedText(os.path.basename(it.path), Qt.ElideMiddle, 240))
         self._show_picture()
         groups = self.groups()
         bold = QFont(self.fields.font())
@@ -848,7 +872,7 @@ class MetaPage(QWidget):
             if no_bin:
                 text += tr("\n\n⚠ На дисках {drives} Корзины нет (флешка, карта памяти или сетевой диск): "
                            "оригиналы оттуда удалятся НАВСЕГДА, вернуть их будет нельзя.", drives=", ".join(no_bin))
-            if not U.ask_yes_no(self, text, yes=tr("Убрать, оригиналы навсегда") if no_bin else tr("Убрать")):
+            if not U.ask_yes_no(self, text, yes=tr("Убрать, оригиналы навсегда") if no_bin else tr("Убрать"), danger=bool(no_bin)):
                 return
         self._begin(tr("Убираю метаданные…"))
         load = self.cfg.get("load", "gentle")
@@ -856,6 +880,8 @@ class MetaPage(QWidget):
         log.info("Метаданные: убрать %s из %d · %s", ",".join(sorted(groups)), len(items),
                  f"копии в {folder}" if copies else "замена")
         self.phase = "clean"
+        if not copies:
+            self.row_pics.release()              # открытый файл Windows заменить не даст
         self.worker = threading.Thread(target=self._clean_worker, daemon=True,
                                        args=(items, groups, copies, folder, self.cancel, load, hwnd))
         self.worker.start()
@@ -906,25 +932,30 @@ class MetaPage(QWidget):
         took = self._end()
         done, problems, skipped = out["done"], out["problems"], out["skipped"]
         if out["cancelled"]:
+            self.row_pics.reset()
             self.step_text.setText(tr("Остановлено — ни один файл не изменён."))
             self._set_status(tr("Прошло {t}.", t=took))
             return
+        self.outcome = "warn" if problems else "ok"
         log.info("Метаданные: готово %d, не тронуто %d, проблем %d за %s", len(done), len(skipped), len(problems), took)
         for i in skipped:
             log.info("   не тронут: %s — %s", i.path, i.skip)
         for path, why in problems:
             log.warning("   не сделан: %s — %s", path, why)
+        if done and self.drop_files is None:
+            start_page.remember(self, self.scan_root, len(done), done=True)
         if out["copies"]:
             msg = tr("Сохранено очищенных копий: {n}. Папка: {folder}", n=num(len(done)), folder=out["folder"])
-            self.step_text.setText(tr("Сохранено очищенных копий: {n}.", n=num(len(done))))
+            head, note = tr("Сохранено копий: {n}", n=num(len(done))), ""
         else:
             gone = {i.path for i in done}
             for i in done:                               # файл уже другой — перечитать, что в нём осталось
                 fresh = metacore.read(i.path)
                 i.fields, i.size, i.mtime = fresh.fields, fresh.size, fresh.mtime
             self.marked -= gone
-            self.step_text.setText(tr("Готово: метаданные убраны из {n} {files}. Оригиналы — в Корзине.",
-                                      n=num(len(done)), files=plural(len(done), "файла|файлов|файлов", "file|files")))
+            head = tr("Готово: убрано из {n} {files}", n=num(len(done)),
+                      files=plural(len(done), "файла|файлов|файлов", "file|files"))
+            note = tr("оригиналы — в Корзине") if done else ""
             # Проводник видит замену как «удалён и появился новый»: на рабочем столе значок прыгает в другое место,
             # и кажется, что файл пропал. Поэтому прямо говорим, где он, и даём его показать.
             msg = tr("Готово: метаданные убраны из {n} {files}.\n\nФайлы остались на своих местах с теми же именами "
@@ -933,6 +964,8 @@ class MetaPage(QWidget):
         self._set_status(tr("Прошло {t}.", t=took))
         self.current = None
         self.refresh()
+        self.step_text.setText(head)             # после списка: он пишет в заголовок своё «есть что убрать»
+        self.elapsed.setText(note)
         if not self.shown:
             self.empty.setText(tr("Готово: в проверенных файлах больше нечего убирать."))
         if skipped:

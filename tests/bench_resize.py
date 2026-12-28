@@ -28,6 +28,7 @@ import dupcore  # noqa: E402
 n_groups = int(sys.argv[1]) if len(sys.argv) > 1 else 300
 qapp = QApplication(sys.argv)
 w = app.MainWindow(settings.load())
+w.resize(1420, 880)
 w.show()
 root = tempfile.gettempdir()
 now = time.time()

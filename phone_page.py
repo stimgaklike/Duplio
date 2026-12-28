@@ -8,28 +8,39 @@ import os
 import threading
 import time
 
-from PySide6.QtCore import QFileInfo, QMimeData, QObject, QRect, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtCore import (QFileInfo, QMimeData, QObject, QPoint, QRect, QRectF, QSize, QStandardPaths, Qt, QTimer, QUrl,
+                            Signal)
+from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
 from PySide6.QtNetwork import QAbstractSocket, QNetworkInterface
-from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFileIconProvider, QGridLayout, QHBoxLayout, QHeaderView,
-                               QLineEdit, QMenu, QProgressBar, QPushButton, QStackedWidget, QTreeWidget, QTreeWidgetItem,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFileIconProvider, QFrame, QHBoxLayout, QListWidget,
+                               QListView, QListWidgetItem, QMenu, QPushButton, QSizePolicy, QStackedWidget, QStyle,
+                               QStyledItemDelegate, QVBoxLayout, QWidget)
 
 import dupcore
+import gallery_view
 import i18n
+import logs
 import phonecore
 import qrcore
+import settings
 import ui_util as U
 from compress_page import WrapLabel
-from dups_page import RowTint
-from i18n import num, tr
+from glyphs import GlyphButton, Ring, pixmap
+from i18n import num, plural, tr
 from logs import log
 from thumbs import Thumbs
 
 PATH_ROLE = Qt.UserRole
 TICK_MS = 400
+REST_MS = 60_000             # столько под именем телефона виден итог приёма, потом снова — есть ли связь
 NET_MS = 5000                # не сменился ли адрес компьютера в сети
-PIC = 44                     # превью в строке
+CELL_W, PIC_H, CELL_H = 176, 132, 172     # клетка: не уже, картинка, всего с подписью
+GAP = 14
+DAY_H, SHOT_H, SHOT_GAP = 34, 138, 8      # в галерее: место для дня над первым рядом, картинка, промежуток
+SIDE_W = 240                 # левый столбец: телефон, альбомы, отправка
+RING = 52                    # кольцо в нём
+HOW_W = 300                  # текст рядом с QR-кодом
+SEND = {"compress": "Сжать", "convert": "Конвертировать", "meta": "Убрать метаданные"}
 RECENT = 8                   # сколько папок помним
 MAX_ROWS = 5000              # старые строки списка уходят; файлы остаются
 
@@ -100,19 +111,64 @@ def files_mime(paths):
     return mime
 
 
-class FilesTree(QTreeWidget):
-    """Список, из которого файлы можно тащить мышкой наружу: в папку, письмо, чат. Всегда копия, не перенос."""
+def grid_setup(view):
+    """Список — сеткой клеток."""
+    view.setObjectName("grid")
+    view.setFlow(QListView.LeftToRight)
+    view.setWrapping(True)
+    view.setResizeMode(QListView.Adjust)
+    view.setUniformItemSizes(True)
+    view.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+    view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    view.setSelectionMode(QAbstractItemView.ExtendedSelection)
+
+
+def grid_fit(view):
+    """Клетки делят ширину поровну — справа не остаётся пустой полосы. """
+    room = view.viewport().width() - 1
+    cols = max(1, room // CELL_W)
+    view.setGridSize(QSize(room // cols, CELL_H + GAP))
+
+
+class ShotsView(QListView):
+    """Галерея телефона: файлы — на телефоне, тащить отсюда нечего. Ряды с днём сверху выше остальных."""
+
+    fitted = Signal(int)                  # сколько клеток в ряду
 
     def __init__(self):
         super().__init__()
+        grid_setup(self)
+        self.setUniformItemSizes(False)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)     # появись она потом — ширина и число клеток в ряду сменились бы
+        self.cols, self.cell, self.tall = 1, QSize(CELL_W, SHOT_H + SHOT_GAP), QSize(CELL_W, SHOT_H + SHOT_GAP + DAY_H)
+
+    def resizeEvent(self, e):
+        room = self.viewport().width() - 1
+        self.cols = max(1, room // CELL_W)
+        self.cell = QSize(room // self.cols, SHOT_H + SHOT_GAP)
+        self.tall = QSize(self.cell.width(), self.cell.height() + DAY_H)
+        super().resizeEvent(e)
+        self.fitted.emit(self.cols)
+
+
+class FilesGrid(QListWidget):
+    """Принятое картинками. Файлы можно тащить мышкой наружу: в папку, письмо, чат. Всегда копия, не перенос."""
+
+    def __init__(self):
+        super().__init__()
+        grid_setup(self)
         self.setDragEnabled(True)
         self.setDragDropMode(QAbstractItemView.DragOnly)
+
+    def resizeEvent(self, e):
+        grid_fit(self)
+        super().resizeEvent(e)
 
     def mimeTypes(self):
         return ["text/uri-list"]
 
     def mimeData(self, items):
-        return files_mime([p for p in (it.data(0, PATH_ROLE) for it in items) if os.path.exists(p)])
+        return files_mime([p for p in (it.data(PATH_ROLE) for it in items) if os.path.exists(p)])
 
     def supportedDropActions(self):
         return Qt.CopyAction
@@ -121,12 +177,171 @@ class FilesTree(QTreeWidget):
         super().startDrag(Qt.CopyAction)
 
 
+class Cell(QStyledItemDelegate):
+    """Клетка: снимок, кадр видео или значок файла и имя под ним; выбранная — в рамке и с галочкой."""
+
+    def __init__(self, page):
+        super().__init__(page)
+        self.page, self.thumbs, self.icons, self.kinds = page, None, QFileIconProvider(), {}
+        self.font = QFont(page.font())
+        self.font.setPixelSize(14)
+
+    def sizeHint(self, _option, _index):
+        return self.page.grid.gridSize()
+
+    def picture(self, path):
+        """Превью или None. Рисуются только видимые клетки — лишнего не читаем."""
+        if os.path.splitext(path)[1].lower() not in dupcore.MEDIA_EXT:
+            return None
+        if self.thumbs is None:                          # с первым фото: проигрыватель для кадров видео не бесплатный
+            self.thumbs = Thumbs(320)
+            self.thumbs.ready.connect(lambda *_: (self.page.grid.viewport().update(), self.page.places.viewport().update()))
+        img = self.thumbs.get(path)
+        return img if img is not None and not img.isNull() else None
+
+    def file_icon(self, path):
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in self.kinds:
+            self.kinds[ext] = self.icons.icon(QFileInfo(path))
+        return self.kinds[ext]
+
+    @staticmethod
+    def box(rect, _index=None):
+        """Где в клетке картинка."""
+        return QRect(rect.left() + 2, rect.top() + 2, rect.width() - GAP - 2, PIC_H)
+
+    def look(self, index):
+        """Что рисовать: (картинка или None, значок или None, видео ли, длина видео, имя, стоит ли «уже здесь»)."""
+        path = index.data(PATH_ROLE)
+        return self.picture(path), self.file_icon(path), os.path.splitext(path)[1].lower() in dupcore.VIDEO_EXT, "", \
+            os.path.basename(path), False
+
+    def paint(self, p, option, index):
+        (img, icon, video, dur, name, here), c = self.look(index), self.page.colors
+        box, dpr = self.box(option.rect, index), p.device().devicePixelRatioF()
+        chosen = bool(option.state & QStyle.State_Selected)
+        p.save()
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        shape = QPainterPath()
+        shape.addRoundedRect(QRectF(box), 8, 8)
+        p.save()
+        p.setClipPath(shape)
+        p.fillRect(box, QColor(c["surface2"]))
+        if img is not None:                              # заполняет клетку, лишнее по краям — за кадром
+            k = max(box.width() / img.width(), box.height() / img.height())
+            w, h = box.width() / k, box.height() / k
+            p.drawImage(QRectF(box), img, QRectF((img.width() - w) / 2, (img.height() - h) / 2, w, h))
+        elif isinstance(icon, str):
+            p.drawPixmap(QRect(box.center().x() - 13, box.center().y() - 13, 28, 28), pixmap(icon, c["muted"], 28, dpr, 1.8))
+        elif icon is not None:
+            icon.paint(p, QRect(box.center().x() - 23, box.center().y() - 23, 48, 48))
+        if video and dur:
+            p.setFont(self.font)
+            wide = p.fontMetrics().horizontalAdvance(dur)
+            plate = QRect(box.left() + 8, box.bottom() - 31, wide + 32, 24)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 170))
+            p.drawRoundedRect(plate, 6, 6)
+            p.drawPixmap(QRect(plate.left() + 6, plate.top() + 5, 14, 14), pixmap("play", "#ffffff", 14, dpr, 2.6))
+            p.setPen(QColor("#ffffff"))
+            p.drawText(plate.adjusted(23, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, dur)
+        elif video:
+            self._badge(p, QRect(box.left() + 8, box.bottom() - 33, 26, 26), "play", "#000000", "#ffffff", dpr)
+        if here:
+            self._badge(p, QRect(box.right() - 33, box.bottom() - 33, 26, 26), "pc", "#000000", "#ffffff", dpr)
+        p.restore()
+        if chosen:
+            p.setPen(QPen(QColor(c["ink"]), 3))
+            p.drawPath(shape)
+            self._badge(p, QRect(box.right() - 33, box.top() + 8, 26, 26), "check", c["accent"], c["accent_text"], dpr)
+        elif option.state & QStyle.State_MouseOver:
+            p.setPen(QPen(QColor(c["border_hover"]), 2))
+            p.drawPath(shape)
+        if not name:
+            p.restore()
+            return
+        p.setFont(self.font)
+        p.setPen(QColor(c["text"]))
+        line = QRect(box.left(), box.bottom() + 6, box.width(), 22)
+        p.drawText(line, Qt.AlignVCenter | Qt.AlignLeft | Qt.TextSingleLine,
+                   p.fontMetrics().elidedText(name, Qt.ElideMiddle, line.width()))
+        p.restore()
+
+    @staticmethod
+    def _badge(p, r, glyph, back, ink, dpr):
+        p.save()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(back))
+        p.drawEllipse(r)
+        p.drawPixmap(QRect(r.left() + 5, r.top() + 5, 16, 16), pixmap(glyph, ink, 16, dpr, 2.6))
+        p.restore()
+
+
+class ShotCell(Cell):
+    """Клетка галереи: картинка — с телефона; значок компьютера — файл уже здесь."""
+
+    def sizeHint(self, _option, index):
+        return self.page.view.tall if index.data(gallery_view.TALL_ROLE) else self.page.view.cell
+
+    @staticmethod
+    def box(rect, index=None):
+        top = DAY_H if index is not None and index.data(gallery_view.TALL_ROLE) else 0
+        return QRect(rect.left(), rect.top() + top, rect.width() - SHOT_GAP, SHOT_H)
+
+    def paint(self, p, option, index):
+        if index.data(gallery_view.SHOT_ROLE) is None:   # пустая клетка в конце дня
+            return
+        super().paint(p, option, index)
+        head = index.data(gallery_view.DAY_ROLE)
+        if head:
+            day, n = head
+            font = QFont(self.font)
+            font.setPixelSize(17)
+            font.setBold(True)
+            p.save()
+            p.setFont(font)
+            p.setPen(QColor(self.page.colors["text"]))
+            line = QRect(option.rect.left(), option.rect.top(), option.rect.width() - SHOT_GAP, DAY_H - 6)
+            day = p.fontMetrics().elidedText(day, Qt.ElideRight, line.width())
+            p.drawText(line, Qt.AlignVCenter | Qt.AlignLeft, day)
+            wide = p.fontMetrics().horizontalAdvance(day) + 10
+            p.setFont(self.font)
+            p.setPen(QColor(self.page.colors["muted"]))
+            count = gallery_view.count_text(n)
+            if p.fontMetrics().horizontalAdvance(count) <= line.width() - wide:
+                p.drawText(line.adjusted(wide, 2, 0, 2), Qt.AlignVCenter | Qt.AlignLeft, count)
+            p.restore()
+
+    def look(self, index):
+        s = index.data(gallery_view.SHOT_ROLE)
+        img = self.page.image(s.id)
+        icon = ("play" if s.video else "photo") if img is None and self.page.broken(s.id) else None
+        return img, icon, s.video, gallery_view.dur_text(s.dur) if s.dur else "", "", s.id in self.page.here
+
+
+class SideText(WrapLabel):
+    """Под именем телефона: высота — ровно по строкам, иначе под короткой надписью остаётся дыра."""
+
+    def __init__(self, text, name, width):
+        super().__init__(text, name)
+        self.setContentsMargins(6, 0, 0, 0)
+        self.setFixedWidth(width)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+
+    def sizeHint(self):
+        return QSize(self.width(), self.heightForWidth(self.width()))
+
+
 class PhoneBridge(QObject):
     phone = Signal()
     folder = Signal(str)
+    taken = Signal()
+    paired = Signal()
+    linked = Signal(str)
 
 
 class PhonePage(QWidget):
+    outcome = ""                      # чем кончилась последняя работа: ok, warn (не всё вышло), fail; "" — нечего сказать
     title_changed = Signal(str)
     settings_changed = Signal()
     send = Signal(str, object)            # ("compress" / "convert" / "meta", пути)
@@ -135,7 +350,10 @@ class PhonePage(QWidget):
     def __init__(self, cfg, colors, page, apk):
         super().__init__(objectName="page")
         self.cfg, self.colors = cfg, colors
-        self.rc = phonecore.Receiver(self.folder_from_cfg(), page, apk, i18n.LANG)
+        self.rc = phonecore.Receiver(self.folder_from_cfg(), page, apk, i18n.LANG,
+                                     os.path.join(os.path.dirname(settings.PATH), "phone.pem"))
+        self.rc.phones = list(cfg.get("phones", []))
+        self.rc.sort, self.rc.browser = bool(cfg.get("phone_sort")), bool(cfg.get("phone_browser"))
         self.rc.on_file = self._got
         self.bridge = PhoneBridge()
         self.bridge.phone.connect(self._phone_seen)
@@ -143,27 +361,30 @@ class PhonePage(QWidget):
         self.bridge.folder.connect(self._folder_from_phone)
         self.rc.on_folder = self.bridge.folder.emit
         self.rc.folders = self.recent
+        self.bridge.taken.connect(self._taken)
+        self.bridge.paired.connect(self._paired)
+        self.rc.on_pair = self.bridge.paired.emit
+        self.view = "files"               # что справа: принятое (files) или галерея телефона (gallery)
+        self.bridge.linked.connect(self._linked)
+        self.rc.live.on_change = self.bridge.linked.emit
+        self.rc.on_log = lambda phone, text: logs.phone(next((p["name"] for p in self.rc.phones if p["id"] == phone), "?"), text)
+        self.rc.on_taken = lambda _path: self.bridge.taken.emit()
         try:
             with open(apk + ".version", encoding="ascii") as f:
                 self.rc.apk_version = int(f.read())
         except (OSError, ValueError):
             pass
-        self.thumbs = None                # создаётся с первым фото: проигрыватель для кадров видео не бесплатный
-        self.icons = QFileIconProvider()
-        blank = QPixmap(PIC, PIC)
-        blank.fill(Qt.transparent)
-        self.blank = QIcon(blank)
-        self.by_path = {}                 # путь → строка, которой ещё нужно превью
         self.new = []                     # пришло, но в списке ещё нет: [(путь, размер, время)]
         self.lock = threading.Lock()
-        self.pack = []                    # строки нынешней пачки — после неё выделяются
-        self.auto = set()                 # что выделили сами, а не человек
+        self.linking = False              # человек сам открыл QR-код: подключает ещё телефон
         self.problem = ""                 # почему приём не включился
         self._build()
         self.ticker = QTimer(self, interval=TICK_MS)
         self.ticker.timeout.connect(self._tick)
         self.net = QTimer(self, interval=NET_MS)
         self.net.timeout.connect(self._check_net)
+        self.calm = QTimer(self, singleShot=True, interval=REST_MS)
+        self.calm.timeout.connect(lambda: self.gallery.phone and self._rest(sure=True))
         self._show_state()
         if cfg.get("phone_on"):
             self.turn_on()
@@ -175,135 +396,211 @@ class PhonePage(QWidget):
     # ---------- раскладка
 
     def _build(self):
-        root = QVBoxLayout(self)
-        root.setContentsMargins(28, 20, 28, 20)
-        root.setSpacing(16)
-        root.addWidget(U.label(tr("С телефона"), "title"))
-
-        card, cl = U.card()
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(14)
-        grid.setColumnMinimumWidth(0, 96)
-        grid.addWidget(U.label(tr("Куда"), "strong"), 0, 0)
-        frow = QHBoxLayout()
-        frow.setSpacing(8)
-        self.folder = QLineEdit(self.rc.folder)
-        self.folder.setAcceptDrops(False)
-        self.folder.editingFinished.connect(self._folder_edited)
-        frow.addWidget(self.folder, 1)
-        choose = QPushButton(tr("Выбрать…"))
-        choose.clicked.connect(self.choose)
-        frow.addWidget(choose)
-        self.btn_recent = QPushButton(tr("Недавние"))
-        self.recent_menu = QMenu(self.btn_recent)
-        self.recent_menu.aboutToShow.connect(self._fill_recent)
-        self.btn_recent.setMenu(self.recent_menu)
-        frow.addWidget(self.btn_recent)
-        open_btn = QPushButton(tr("Открыть папку"), objectName="link")
-        open_btn.clicked.connect(self.open_folder)
-        frow.addWidget(open_btn)
-        grid.addLayout(frow, 0, 1)
-        cl.addLayout(grid)
-        act = QHBoxLayout()
-        act.setSpacing(8)
-        act.addWidget(U.label(tr("Работает и когда Duplio свёрнут в трей. В чужом Wi-Fi лучше выключить."), "muted"))
-        act.addStretch()
-        self.btn_view = QPushButton()
-        self.btn_view.clicked.connect(lambda: self._show(1 - self.stack.currentIndex()))
-        act.addWidget(self.btn_view)
-        self.btn_on = QPushButton()
-        self.btn_on.clicked.connect(self.toggle)
-        act.addWidget(self.btn_on)
-        cl.addLayout(act)
-        root.addWidget(card)
-
-        prog = QVBoxLayout()
-        prog.setSpacing(6)
-        self.step_text = U.label("", "strong")
-        prog.addWidget(self.step_text)
-        self.bar = QProgressBar(textVisible=False, maximum=1000)
-        prog.addWidget(self.bar)
-        root.addLayout(prog)
+        self.setProperty("roomy", True)                  # шрифт крупнее
+        root = QHBoxLayout(self)
+        root.setContentsMargins(20, 20, 24, 16)
+        root.setSpacing(24)
+        self._build_more()
+        # слева — телефон, его альбомы и отправка; справа — снимки, принятое, QR-код или что делать дальше
+        self.side = QWidget()
+        self.side.setFixedWidth(SIDE_W)
+        side = QVBoxLayout(self.side)
+        side.setContentsMargins(0, 0, 0, 0)
+        side.setSpacing(8)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self.bar = Ring(self.colors, RING)
+        head.addWidget(self.bar, 0, Qt.AlignVCenter)
+        words = QVBoxLayout()
+        words.setSpacing(0)
+        self.btn_phones = GlyphButton(self.colors, "chevron", " ", right=True, name="phone")
+        self.btn_phones.clicked.connect(lambda: self.phones_menu().exec(
+            self.btn_phones.mapToGlobal(QPoint(0, self.btn_phones.height() + 6))))
+        words.addStretch()
+        words.addWidget(self.btn_phones, 0, Qt.AlignLeft)
+        self.step_text = SideText("", "muted", SIDE_W - RING - 8)
+        words.addWidget(self.step_text)
+        words.addStretch()
+        head.addLayout(words, 1)
+        side.addLayout(head)
+        side.addSpacing(8)
+        self.places = gallery_view.Places(self.colors, self._cover)
+        self.places.picked.connect(self.open_place)
+        side.addWidget(self.places, 1)
+        self.gap = QWidget()                             # вместо списка, когда его нет
+        side.addWidget(self.gap, 1)
+        self.btn_unsend = QPushButton(objectName="link")
+        self.btn_unsend.setToolTip(tr("Открой Duplio на телефоне: там можно сохранить эти файлы. Щёлкни здесь, чтобы передумать."))
+        self.btn_unsend.clicked.connect(self.unsend)
+        side.addWidget(self.btn_unsend, 0, Qt.AlignHCenter)
+        self.btn_link = QPushButton(objectName="link")
+        self.btn_link.clicked.connect(self.link)
+        side.addWidget(self.btn_link, 0, Qt.AlignHCenter)
+        self.btn_send = GlyphButton(self.colors, "up", tr("Отправить на телефон…"))
+        self.btn_send.clicked.connect(self.send_to_phone)
+        side.addWidget(self.btn_send)
+        self.btn_on_side = QPushButton(tr("Включить приём"), objectName="accent")
+        self.btn_on_side.clicked.connect(self.toggle)
+        side.addWidget(self.btn_on_side)
+        root.addWidget(self.side)
 
         self.stack = QStackedWidget()
-        box, bl = U.card()
+        root.addWidget(self.stack, 1)
+        self._build_code()
+        self._build_files()
+        self.idle = U.label(tr("Телефон подключён — снимки и файлы появятся здесь.\n\nНа телефоне открой Duplio и нажми "
+                               "«Отправить» или выбери снимки в Галерее: «Поделиться» → Duplio."), "empty", wrap=True)
+        self.idle.setAlignment(Qt.AlignCenter)
+        self._page(self.idle)
+        self.gallery = gallery_view.Gallery(self.colors, self._tell, self.recent, ShotsView(), ShotCell, self._more_button())
+        self.rc.live.on_trash = lambda _phone, what: self.gallery.bridge.trash.emit(what)
+        self.gallery.quiet = lambda: bool((self.rc.live.about(self.gallery.phone) or {}).get("quiet"))
+        self.rc.on_gallery, self.rc.on_thumbs = self.gallery.on_gallery, self.gallery.on_thumbs
+        self.gallery.changed.connect(self._show_places)
+        self.stack.addWidget(self.gallery)
+        self._build_off()
+        self._show_folder()
+
+    def _more_button(self):
+        """«⋯» — справа сверху на каждой странице, список у них один."""
+        b = GlyphButton(self.colors, "more")
+        b.setToolTip(tr("Настройки приёма"))
+        b.setAccessibleName(tr("Настройки приёма"))
+        b.clicked.connect(lambda: self.more.toggle_at(b))
+        self.more_btns.append(b)
+        return b
+
+    @property
+    def btn_more(self):
+        return next((b for b in self.more_btns if b.isVisible()), self.more_btns[0])
+
+    def _page(self, *widgets):
+        """Страница справа: сверху только «⋯», остальное — по центру."""
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+        lay.addWidget(self._more_button(), 0, Qt.AlignRight)
+        lay.addStretch()
+        for w in widgets:
+            if isinstance(w, QWidget):
+                lay.addWidget(w)
+            else:
+                lay.addLayout(w)
+        lay.addStretch()
+        self.stack.addWidget(page)
+
+    def _build_off(self):
+        """Приём выключен (или сети нет): кольцо, слова и одна кнопка."""
+        self.off_ring = Ring(self.colors)
+        self.off_title = U.label("", "start", wrap=True)
+        self.off_text = U.label("", "muted", wrap=True)
+        for w in (self.off_title, self.off_text):
+            w.setAlignment(Qt.AlignCenter)
+        self.btn_on = QPushButton(tr("Включить приём"), objectName="big")
+        self.btn_on.clicked.connect(self.toggle)
+        ring, row = QHBoxLayout(), QHBoxLayout()
+        ring.addWidget(self.off_ring)
+        row.addWidget(self.btn_on, 0, Qt.AlignCenter)
+        self._page(ring, self.off_title, self.off_text, row)
+
+    def _build_more(self):
+        """«⋯» — настройки приёма: нужны редко, на виду не держим."""
+        self.more, self.more_btns = U.Popup(self, self.colors), []
+        self.folder_btn = GlyphButton(self.colors, "folder", " ")
+        self.folder_btn.clicked.connect(self._pick_folder)
+        where = QWidget()
+        wl = QHBoxLayout(where)
+        wl.setContentsMargins(10, 6, 10, 6)
+        wl.setSpacing(12)
+        wl.addWidget(U.label(tr("Куда класть")))
+        wl.addStretch()
+        wl.addWidget(self.folder_btn)
+        self.sort = U.PopupRow(tr("Раскладывать по папкам: «Фото», «Видео», «Документы»…"))
+        self.sort.setChecked(self.rc.sort)
+        self.sort.toggled.connect(self._sort)
+        self.browser = U.PopupRow(tr("Принимать и без приложения, со страницы — без шифрования"))
+        self.browser.setChecked(self.rc.browser)
+        self.browser.toggled.connect(self._browser)
+        line = QFrame(objectName="line")
+        line.setFixedHeight(1)
+        note = WrapLabel(tr("Приём работает и когда Duplio свёрнут в трей. В чужом Wi\u2011Fi лучше выключить."), "muted")
+        note.setFixedWidth(440)
+        note.setContentsMargins(10, 6, 10, 6)
+        self.btn_off = QPushButton(tr("Выключить приём"))
+        self.btn_off.clicked.connect(lambda: (self.more.hide(), self.toggle()))
+        for w in (where, self.sort, self.browser, line, note, self.btn_off):
+            self.more.lay.addWidget(w)
+
+    def _pick_folder(self):
+        at = self.folder_btn.mapToGlobal(QPoint(0, self.folder_btn.height() + 6))
+        self.more.hide()
+        self.folder_menu().exec(at)
+
+    def _build_code(self):
         row = QHBoxLayout()
-        row.setSpacing(32)
+        row.setSpacing(24)
         row.addStretch()
         self.qr = QrView()
         row.addWidget(self.qr, 0, Qt.AlignVCenter)
         col = QVBoxLayout()
         col.setSpacing(10)
         col.addStretch()
-        self.how_title = U.label("", "h2")
+        self.how_title = WrapLabel("", "h2")
+        self.how_title.setFixedWidth(HOW_W)
         col.addWidget(self.how_title)
         self.how = WrapLabel("")
-        self.how.setFixedWidth(460)
+        self.how.setFixedWidth(HOW_W)
         col.addWidget(self.how)
         self.address = U.label("", "muted")
         self.address.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        col.addWidget(self.address)
         self.net_hint = WrapLabel(tr("Не открывается? Разреши Duplio доступ к сети, когда спросит Windows, и проверь, что "
                                      "телефон в той же сети Wi-Fi."), "muted")
-        self.net_hint.setFixedWidth(460)
+        self.net_hint.setFixedWidth(HOW_W)
         col.addWidget(self.net_hint)
-        self.btn_forget = QPushButton(tr("Отключить все телефоны"), objectName="link")
-        self.btn_forget.clicked.connect(self.forget)
-        col.addWidget(self.btn_forget, 0, Qt.AlignLeft)
         col.addStretch()
         row.addLayout(col)
         row.addStretch()
-        bl.addLayout(row)
-        self.stack.addWidget(box)
-        self.tree = FilesTree()
-        self.tree.setIconSize(QSize(PIC, PIC))
-        self.tree.setToolTip(tr("Файлы можно тащить мышкой: в другую папку, письмо или чат."))
-        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.tree.customContextMenuRequested.connect(self._menu)
-        QShortcut(QKeySequence.Copy, self.tree, self.copy, context=Qt.WidgetShortcut)
-        self.pic_timer = QTimer(self, singleShot=True, interval=60)
-        self.pic_timer.timeout.connect(self._pictures)
-        self.tree.verticalScrollBar().valueChanged.connect(lambda _v: self.pic_timer.start())
-        self.tree.setColumnCount(3)
-        self.tree.setHeaderLabels([tr("Название"), tr("Размер"), tr("Принято")])
-        self.tree.setRootIsDecorated(False)
-        self.tree.setIndentation(0)
-        self.tree.setUniformRowHeights(True)
-        self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.tree.setItemDelegate(RowTint(self.tree))
-        self.tree.itemSelectionChanged.connect(self._update_buttons)
-        self.tree.itemDoubleClicked.connect(lambda it, _c: os.path.exists(it.data(0, PATH_ROLE))
-                                            and U.open_file(it.data(0, PATH_ROLE)))
-        hdr = self.tree.header()
-        hdr.setStretchLastSection(False)
-        hdr.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        hdr.setSectionResizeMode(0, QHeaderView.Stretch)
-        for c, w in ((1, 120), (2, 120)):
-            hdr.setSectionResizeMode(c, QHeaderView.Interactive)
-            self.tree.setColumnWidth(c, w)
-        self.stack.addWidget(self.tree)
-        root.addWidget(self.stack, 1)
+        self.address.setAlignment(Qt.AlignCenter)
+        self._page(row, self.address)
 
-        bottom = QHBoxLayout()
-        bottom.setSpacing(10)
-        self.btn_show = QPushButton(tr("Показать в папке"))
-        self.btn_show.clicked.connect(lambda: self.selected() and U.reveal(self.selected()[0]))
-        bottom.addWidget(self.btn_show)
-        bottom.addSpacing(12)
-        self.btn_to = {}
-        for key, name in (("compress", tr("Сжать")), ("convert", tr("Конвертировать")),
-                          ("meta", tr("Убрать метаданные"))):
-            b = QPushButton(name)
-            b.clicked.connect(lambda _=False, k=key: self.send.emit(k, self.selected()))
-            bottom.addWidget(b)
-            self.btn_to[key] = b
-        bottom.addStretch()
-        self.btn_clear = QPushButton(tr("Очистить список"))
-        self.btn_clear.setToolTip(tr("Файлы останутся в папке."))
+    def _build_files(self):
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(12)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self.count = U.label("", "h2")
+        head.addWidget(self.count)
+        self.chosen = U.label("", "muted")
+        head.addWidget(self.chosen)
+        head.addStretch()
+        self.btn_do = GlyphButton(self.colors, "chevron", " ", right=True)
+        self.btn_do.setToolTip(tr("Сжать, конвертировать, убрать метаданные"))
+        self.btn_do.clicked.connect(lambda: self.do_menu().exec(self.btn_do.mapToGlobal(QPoint(0, self.btn_do.height() + 6))))
+        head.addWidget(self.btn_do)
+        self.btn_clear = QPushButton(tr("Очистить"))
+        self.btn_clear.setToolTip(tr("Убрать всё из списка. Файлы останутся в папке."))
         self.btn_clear.clicked.connect(self.clear_list)
-        bottom.addWidget(self.btn_clear)
-        root.addLayout(bottom)
-        self._show(0)
+        head.addWidget(self.btn_clear)
+        open_btn = GlyphButton(self.colors, "folder")
+        open_btn.setToolTip(tr("Открыть папку"))
+        open_btn.setAccessibleName(tr("Открыть папку"))
+        open_btn.clicked.connect(self.open_folder)
+        head.addWidget(open_btn)
+        head.addWidget(self._more_button())
+        bl.addLayout(head)
+        self.grid = FilesGrid()
+        self.cell = Cell(self)
+        self.grid.setItemDelegate(self.cell)
+        self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.grid.customContextMenuRequested.connect(self._menu)
+        QShortcut(QKeySequence.Copy, self.grid, self.copy, context=Qt.WidgetShortcut)
+        self.grid.itemSelectionChanged.connect(self._update_buttons)
+        self.grid.itemDoubleClicked.connect(lambda it: os.path.exists(it.data(PATH_ROLE)) and U.open_file(it.data(PATH_ROLE)))
+        bl.addWidget(self.grid, 1)
+        self.stack.addWidget(box)
 
     # ---------- папка
 
@@ -316,16 +613,26 @@ class PhonePage(QWidget):
                 out.append(p)
         return out[:RECENT]
 
-    def _fill_recent(self):
-        self.recent_menu.clear()
+    def folder_menu(self):
+        menu = QMenu(self)
         for p in self.recent():
-            act = self.recent_menu.addAction(p.replace("&", "&&"), lambda path=p: self._use(path))
+            act = menu.addAction(p.replace("&", "&&"), lambda path=p: self.set_folder(path))
             act.setCheckable(True)
             act.setChecked(p == self.rc.folder)
+        menu.addSeparator()
+        menu.addAction(tr("Выбрать другую…"), self.choose)
+        return menu
 
-    def _use(self, path):
-        self.folder.setText(path)
-        self._folder_edited()
+    def _show_folder(self):
+        U.show_folder(self.folder_btn, self.rc.folder, tr("Куда класть файлы с телефона"))
+
+    def set_folder(self, path):
+        path = os.path.normpath(path)
+        if path != self.rc.folder:
+            old, self.rc.folder = self.rc.folder, path       # следующий файл ляжет уже сюда
+            self._remember(old)
+            self._save("phone_folder", path)
+        self._show_folder()
 
     def _remember(self, old):
         """Прежняя папка остаётся среди недавних, нынешняя — первая."""
@@ -334,9 +641,9 @@ class PhonePage(QWidget):
         self.cfg["phone_folders"] = list(dict.fromkeys([self.rc.folder, *rest]))[:RECENT]
 
     def _folder_from_phone(self, path):
-        old = self.folder.text()
-        self.folder.setText(path)
-        if os.path.normcase(path) != os.path.normcase(self.folder_from_cfg()):
+        old = self.folder_from_cfg()
+        self._show_folder()
+        if os.path.normcase(path) != os.path.normcase(old):
             log.info("С телефона: папку сменили на телефоне")
             self._remember(old)
             self._save("phone_folder", path)
@@ -344,25 +651,11 @@ class PhonePage(QWidget):
     def folder_from_cfg(self):
         return os.path.normpath(self.cfg.get("phone_folder") or default_folder())
 
-    def _folder_edited(self):
-        text = self.folder.text().strip().strip('"')
-        if text and not os.path.isabs(text):
-            U.warn(self, tr("Впиши путь к папке целиком или нажми «Выбрать…»."))
-            self.folder.setText(self.rc.folder)
-            return
-        path = os.path.normpath(text or default_folder())
-        self.folder.setText(path)
-        if path != self.rc.folder:
-            old, self.rc.folder = self.rc.folder, path       # следующий файл ляжет уже сюда
-            self._remember(old)
-            self._save("phone_folder", path if text else "")
-
     def choose(self):
         start = self.rc.folder if os.path.isdir(self.rc.folder) else os.path.expanduser("~")
         d = QFileDialog.getExistingDirectory(self, tr("Куда класть файлы с телефона"), start)
         if d:
-            self.folder.setText(os.path.normpath(d))
-            self._folder_edited()
+            self.set_folder(d)
 
     def open_folder(self):
         try:
@@ -404,12 +697,59 @@ class PhonePage(QWidget):
                 self.problem = tr("Приём не включился: {err}", err=e.strerror or e)
         self._show_state()
 
+    def send_to_phone(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, tr("Что отправить на телефон"))
+        if paths and self.rc.on:
+            self.rc.send_out(paths)
+            self._ring(0, "wait")
+            self.step_text.setText(tr("Открой Duplio на телефоне и нажми «Сохранить»."))
+            self._show_out()
+
+    def unsend(self):
+        self.rc.clear_out()
+        self._ring(0, "wait")
+        self.step_text.setText(self._waiting())
+        self._show_out()
+
+    def _waiting(self):
+        if self.rc.phones and self.gallery.phone:
+            return tr("На связи") if self.gallery.online else tr("Не на связи")
+        return tr("Жду файлы") if self.rc.phones or self.rc.browser else tr("Жду телефон")
+
+    def _rest(self, sure=False):
+        """Ничего не идёт и сказать нечего — под именем снова, есть ли связь. sure — и вместо итога."""
+        if sure and self.rc.on and not self.busy and not self.rc.out():
+            self._ring(0, "wait")
+            self.step_text.setText(self._waiting())
+        elif self.step_text.text() in (tr("Жду файлы"), tr("Жду телефон"), tr("На связи"), tr("Не на связи"), tr("Телефон подключён"),
+                                     tr("Телефон на связи")) and self.rc.on and not self.busy:
+            self.step_text.setText(self._waiting())
+
+    def _ring(self, value, kind):
+        """Кольцо — о том же, что и надпись под ним; идёт приём — его ход важнее."""
+        if not self.busy:
+            self.bar.setValue(value)
+            self.bar.look(kind)
+
+    def _taken(self):
+        if not self.rc.out():
+            self._ring(1000, "done")
+            self.step_text.setText(tr("Телефон всё забрал"))
+        self._show_out()
+
+    def _show_out(self):
+        """Кнопка отправки и сколько файлов телефон ещё не забрал."""
+        n = len(self.rc.out())
+        self.btn_unsend.setText(tr("Ждут телефон: {n} · Отменить", n=num(n)))
+        self.btn_unsend.setVisible(self.rc.on and n > 0)
+        self.btn_send.setVisible(self.rc.on and bool(self.rc.phones))
+
     def turn_off(self):
         self.net.stop()
         self.rc.stop()
         self.ticker.stop()
         self._flush()
-        self.problem = ""
+        self.problem, self.linking = "", False
         self._show_state()
         self.title_changed.emit(U.APP_TITLE)
 
@@ -421,14 +761,67 @@ class PhonePage(QWidget):
         self.rc.stop()
         self.turn_on()
 
+    def _sort(self, on):
+        self.rc.sort = on                             # следующий файл — уже по-новому; прежние не трогаем
+        self._save("phone_sort", on)
+
+    def _browser(self, on):
+        self.rc.browser = on
+        self._save("phone_browser", on)
+
+    def _paired(self):
+        """Телефон подключился или отключился сам."""
+        new = {p["id"] for p in self.rc.phones} - {p["id"] for p in self.cfg.get("phones", [])}
+        self._save("phones", list(self.rc.phones))
+        if new:
+            self.linking = False                      # подключился — код больше не нужен
+        self._show_code()
+        self._show_out()
+        self._linked("")                              # отключённого телефона галерея больше не касается
+        if new and not self.busy:
+            self.step_text.setText(tr("Телефон подключён"))
+
+    def link(self):
+        """Показать QR-код, чтобы подключить ещё телефон, — и обратно."""
+        self.linking = not self.linking
+        self._show()
+
+    def phones_menu(self):
+        menu = U.Menu(self, self.colors)
+        menu.addAction(tr("Подключить ещё телефон"), lambda: self.linking or self.link())
+        menu.addSeparator()
+        for p in self.rc.phones:
+            menu.danger(tr("Отключить: {name}", name=p["name"]).replace("&", "&&"), lambda q=p: self.drop_phone(q))
+        if len(self.rc.phones) > 1:
+            menu.addSeparator()
+            menu.danger(tr("Отключить все телефоны"), self.forget)
+        return menu
+
+    def drop_phone(self, phone):
+        if self.busy:
+            U.warn(self, tr("Файлы ещё идут — дождись конца."))
+            return
+        if U.ask_yes_no(self, tr("Отключить {name}? Чтобы снова отправлять файлы, QR-код придётся отсканировать ещё раз.",
+                                 name=phone["name"]), yes=tr("Отключить"), danger=True):
+            if len(self.rc.phones) == 1:
+                self._drop_all()                      # последний: и ждущие его файлы, и прежний код — прочь
+            else:
+                self.rc.unpair(phone["id"])
+
     def forget(self):
         if self.busy:
             U.warn(self, tr("Файлы ещё идут — дождись конца."))
             return
         if not U.ask_yes_no(self, tr("Отключить все телефоны? Чтобы снова отправлять файлы, QR-код придётся "
-                                     "отсканировать ещё раз."), yes=tr("Отключить")):
+                                     "отсканировать ещё раз."), yes=tr("Отключить"), danger=True):
             return
+        self._drop_all()
+
+    def _drop_all(self):
         self._save("phone_token", phonecore.new_token())
+        self.rc.unpair()
+        self.rc.key = ""                              # и снятый кем-то QR-код больше не годится
+        self.rc.clear_out()                           # новый телефон чужих файлов не увидит
         self.rc.stop()
         self.turn_on()
 
@@ -440,37 +833,106 @@ class PhonePage(QWidget):
 
     # ---------- что на экране
 
-    def _show(self, index):
-        self.stack.setCurrentIndex(index)
-        self.btn_view.setText(tr("QR-код") if index else tr("Список"))
+    def _show(self):
+        """Что на экране: приём выключен, QR-код, снимки телефона, принятое или подсказка «телефон подключён»."""
+        on, has, phones = self.rc.on, bool(self.grid.count()), bool(self.rc.phones)
+        self.linking = self.linking and on
+        can = on and phones and bool(self.gallery.phone)
+        page = 0 if self.linking else 3 if can and self.view != "files" else 1 if has else 4 if not on else 2 if phones else 0
+        self.stack.setCurrentIndex(page)
+        self.side.setVisible(on and phones or has)
+        self.places.setVisible(can)
+        self.gap.setVisible(not can)
+        self.btn_link.setText(tr("Назад") if self.linking else tr("Подключить телефон"))
+        self.btn_link.setVisible(self.linking or on and has and not phones)
+        self.btn_on_side.setVisible(has and not self.cfg.get("phone_on"))
+        self._show_places()
         self._update_buttons()
+
+    def _show_places(self):
+        g = self.gallery
+        if not self.places.isHidden():
+            n = self.grid.count()
+            self.places.set_rows([("all", tr("Все снимки"), len(g.all), g.all[0] if g.all else None),
+                                  *((("album", a), gallery_view.album_name(a), k, s) for a, k, s in g.albums), None,
+                                  ("files", tr("Принятое"), n, self.grid.item(0).data(PATH_ROLE) if n else None)],
+                                 "" if self.linking else "files" if self.view == "files" else
+                                 "all" if g.album is None else ("album", g.album))
+            self.places.viewport().update()
+
+    def _cover(self, key, what):
+        """Обложка строки слева или None."""
+        return None if what is None else self.cell.picture(what) if key == "files" else self.gallery.image(what.id)
+
+    def open_place(self, key):
+        self.linking = False
+        if key != "files":
+            self.gallery.open_album(None if key == "all" else key[1])
+        self.show_view("files" if key == "files" else "gallery")
+
+    # ---------- галерея телефона
+
+    def _tell(self, msg):
+        return self.rc.live.say(self.gallery.phone, msg)
+
+    def show_view(self, key):
+        self.view = key
+        self._show()
+        self._watch()
+
+    def _linked(self, phone):
+        """Телефон, который держит связь, появился или пропал. Галерея — у того, кто на связи."""
+        ready = [p["id"] for p in self.rc.phones if "gallery" in ((s := self.rc.live.about(p["id"])) or {}).get("can", ())
+                 and s["on"]]
+        first = not self.gallery.phone
+        now = self.gallery.phone if self.gallery.phone in ready else ready[0] if ready else ""
+        if not now and self.gallery.phone and not any(p["id"] == self.gallery.phone for p in self.rc.phones):
+            self.gallery.set_online(True, "")            # телефон отключили совсем — и его снимки со вкладки долой
+        if now and phone == now:
+            self.gallery.set_online(False)               # связь новая: список спросить заново
+        self.gallery.can_trash = "trash" in ((self.rc.live.about(now) or {}).get("can") or ()) if now else False
+        self.gallery.set_online(bool(now), now)
+        if first and now and not self.grid.count():
+            self.view = "gallery"
+        self._rest(sure=bool(self.gallery.phone) and not now)      # связь пропала — это важнее старого итога
+        self._show()
+        self._watch()
+
+    def _watch(self):
+        """Телефон досылает снимки, только пока на галерею и правда смотрят."""
+        self.gallery.watch(self.gallery.isVisible() and not self.window().isMinimized())
 
     def _show_state(self):
         on = self.rc.on
         want = bool(self.cfg.get("phone_on"))
-        self.btn_on.setText(tr("Выключить приём") if want else tr("Включить приём"))
-        self.btn_on.setObjectName("" if want else "accent")
-        U.repolish(self.btn_on)
-        self.qr.set_text(self.rc.url)
-        self.qr.setVisible(on)
-        self.address.setText(self.rc.url)
-        for w in (self.address, self.net_hint, self.btn_forget):
-            w.setVisible(on)
-        if on:
-            self.how_title.setText(tr("Подключи телефон — один раз"))
-            self.how.setText(tr("1. Наведи камеру телефона на код и открой ссылку.\n"
-                                "2. Поставь приложение или отправляй прямо со страницы.\n"
-                                "3. Дальше — из Галереи: «Поделиться» → Duplio."))
-        else:
-            self.how_title.setText(self.problem or tr("Приём выключен"))
-            self.how.setText("" if self.problem else tr("Включи приём — появится QR-код для телефона."))
-        self.how.setVisible(bool(self.how.text()))
-        self.step_text.setText(tr("Жду файлы") if on else tr("Приём выключен") if not want else self.problem)
+        self.btn_on.setVisible(not want)
+        self.off_title.setText(tr("Приём выключен") if not want else tr("Приём не работает"))
+        self.off_text.setText(self.problem or tr("Включи — и фото, видео и файлы с телефона будут приходить по домашнему Wi-Fi."))
+        self.btn_off.setVisible(want)
+        self.how_title.setText(tr("Подключи телефон — один раз"))
+        self.how.setText(tr("1. Наведи камеру телефона на код и открой ссылку.\n"
+                            "2. Поставь приложение и нажми «Открыть в приложении».\n"
+                            "3. Готово: телефон связан, пока не отключишь. Всё идёт зашифрованным."))
+        self.step_text.setText(self._waiting() if on else tr("Приём выключен") if not want else self.problem)
         self.bar.setValue(0)
-        self._update_buttons()
+        self.bar.look("wait" if on else "off")
+        self._show_code()
+        self._show_out()
+
+    def _show_code(self):
+        """Код на экране — всегда годный: подключился телефон — ключ в нём уже новый."""
+        self.qr.set_text(self.rc.url)
+        self.address.setText(self.rc.url)
+        n = len(self.rc.phones)
+        name = self.rc.phones[0]["name"] if n == 1 else tr("Телефонов: {n}", n=num(n))
+        self.btn_phones.setText(self.btn_phones.fontMetrics().elidedText(name, Qt.ElideRight, SIDE_W - RING - 8 - 12 - 24 - 2))
+        self.btn_phones.setToolTip(name + "\n" + tr("Подключить ещё или отключить"))
+        self.btn_phones.updateGeometry()
+        self.btn_phones.setVisible(self.rc.on and n > 0)
+        self._show()
 
     def _phone_seen(self):
-        if self.rc.on and not self.busy and not self.tree.topLevelItemCount():
+        if self.rc.on and not self.busy and not self.grid.count():
             self.step_text.setText(tr("Телефон на связи"))
 
     def _got(self, path, size):                       # из потока сервера
@@ -478,44 +940,33 @@ class PhonePage(QWidget):
             self.new.append((path, size, time.time()))
 
     def _flush(self):
-        """Пришедшее — в список одной пачкой: по строке на файл дерево добавляет медленно."""
+        """Пришедшее — в список одной пачкой, свежее — первым."""
         with self.lock:
             new, self.new = self.new, []
         if not new:
             return
-        rows = []
-        for path, size, when in reversed(new):        # свежее — сверху
-            it = QTreeWidgetItem([os.path.basename(path), dupcore.human_size(size),
-                                  time.strftime("%H:%M", time.localtime(when))])
-            it.setData(0, PATH_ROLE, path)
-            it.setSizeHint(0, QSize(0, PIC + 8))
-            it.setIcon(0, self.blank)                 # место под превью сразу: иначе имя прыгнет вправо
-            self.by_path[path] = it
-            it.setToolTip(0, path)
-            rows.append(it)
-        first = not self.tree.topLevelItemCount()
-        self.tree.insertTopLevelItems(0, rows)
-        self.pack = rows + self.pack
-        extra = self.tree.topLevelItemCount() - MAX_ROWS
-        if extra > 0:
-            gone = [self.tree.takeTopLevelItem(MAX_ROWS) for _ in range(extra)]
-            for r in gone:
-                self.by_path.pop(r.data(0, PATH_ROLE), None)
-            gone = {id(r) for r in gone}
-            self.pack = [r for r in self.pack if id(r) not in gone]
-        if first:
-            self._show(1)
-        self.pic_timer.start()
-        self._update_buttons()
+        self.grid.setUpdatesEnabled(False)
+        for path, size, when in new:
+            it = QListWidgetItem(os.path.basename(path))
+            it.setData(PATH_ROLE, path)
+            it.setToolTip(f"{path}\n{dupcore.human_size(size)} · {time.strftime('%H:%M', time.localtime(when))}")
+            self.grid.insertItem(0, it)
+        while self.grid.count() > MAX_ROWS:
+            self.grid.takeItem(self.grid.count() - 1)
+        self.grid.setUpdatesEnabled(True)
+        self.gallery.files_came()
+        self._show()
 
     def _tick(self):
         done, total, size, going = self.rc.state()
+        self._watch()
         end = self.rc.take_finished()                 # до _flush: всё принятое к этому моменту уже в self.new
         self._flush()
         if end:
             self._done(*end)
         elif going:
             self.bar.setValue(int(1000 * done / max(1, total)))
+            self.bar.look("go")
             self.step_text.setText(tr("Принимаю {n} из {total} · {size}", n=num(min(done + 1, total)), total=num(total),
                                       size=dupcore.human_size(size)))
             self.title_changed.emit(tr("{app} — принимаю, {pct}%", app=U.APP_TITLE, pct=int(100 * done / max(1, total))))
@@ -524,92 +975,55 @@ class PhonePage(QWidget):
         self.title_changed.emit(U.APP_TITLE)
         log.info("С телефона: принято %d из %d, %s", n, total, dupcore.human_size(size))
         self.bar.setValue(int(1000 * n / max(1, total)))
+        self.bar.look("done" if n >= total else "wait")
+        self.calm.start()
+        self.outcome = "ok" if n >= total else "warn"
         self.step_text.setText(tr("Принято: {n} · {size}", n=num(n), size=dupcore.human_size(size)) if n >= total else
                                tr("Принято {n} из {total} — остальное телефон не прислал", n=num(n), total=num(total)))
-        pack, self.pack = self.pack, []
-        # Готовое сразу выделено: осталось нажать «Сжать» и т. п. Выбранное человеком не сбиваем.
-        if {id(it) for it in self.tree.selectedItems()} <= self.auto:
-            self.tree.blockSignals(True)
-            self.tree.clearSelection()
-            self.auto = {id(it) for it in pack}
-            for it in pack:
-                it.setSelected(True)
-            self.tree.blockSignals(False)
-        self._update_buttons()
         if n:
             self.finished.emit(n, size, self.rc.folder)
 
     # ---------- список
 
-    def _pictures(self):
-        """Превью — только тем строкам, что на экране: из тысячи принятых фото видно двадцать."""
-        view = self.tree.viewport()
-        it = self.tree.itemAt(4, 4)
-        while it is not None and self.tree.visualItemRect(it).top() < view.height():
-            path = it.data(0, PATH_ROLE)
-            if self.by_path.get(path) is it and os.path.exists(path):
-                if os.path.splitext(path)[1].lower() in dupcore.MEDIA_EXT:
-                    if self.thumbs is None:
-                        self.thumbs = Thumbs(PIC * 2)
-                        self.thumbs.ready.connect(self._picture)
-                    img = self.thumbs.get(path)
-                    if img is not None:
-                        self._picture(path, img)
-                else:
-                    del self.by_path[path]
-                    it.setIcon(0, self.icons.icon(QFileInfo(path)))
-            it = self.tree.itemBelow(it)
-
-    def _picture(self, path, img):
-        it = self.by_path.pop(path, None)
-        if it is None:
-            return
-        if img.isNull():                              # формат, который Qt не читает, — значок файла
-            it.setIcon(0, self.icons.icon(QFileInfo(path)))
-            return
-        side = PIC * 2
-        pix = QPixmap(side, side)
-        pix.fill(Qt.transparent)
-        p = QPainter(pix)
-        small = img.scaled(side, side, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        p.drawImage((side - small.width()) // 2, (side - small.height()) // 2, small)
-        p.end()
-        icon = QIcon(pix)
-        icon.addPixmap(pix, QIcon.Selected)           # выделенное фото — своими цветами, а не синим
-        it.setIcon(0, icon)
-
     def copy(self):
         if self.selected():
-            QGuiApplication.clipboard().setMimeData(files_mime(self.selected()))
+            gallery_view.to_clipboard(self.selected())
 
     def _menu(self, pos):
         paths = self.selected()
-        if self.tree.itemAt(pos) is None or not paths:
+        if self.grid.itemAt(pos) is None or not paths:
             return
         menu = QMenu(self)
         menu.addAction(tr("Открыть"), lambda: U.open_file(paths[0]))
         menu.addAction(tr("Показать в папке"), lambda: U.reveal(paths[0]))
         menu.addAction(tr("Копировать"), self.copy)
-        menu.exec(self.tree.viewport().mapToGlobal(pos))
+        menu.addSeparator()
+        self.do_menu(menu)
+        menu.exec(self.grid.viewport().mapToGlobal(pos))
+
+    def _paths(self, items):
+        return [p for p in (it.data(PATH_ROLE) for it in items) if os.path.exists(p)]
 
     def selected(self):
-        return [p for p in (it.data(0, PATH_ROLE) for it in self.tree.selectedItems()) if os.path.exists(p)]
+        return self._paths(sorted(self.grid.selectedItems(), key=self.grid.row))
+
+    def do_menu(self, menu=None):
+        """Дальше с файлами: с выбранными, а если ничего не выбрано — со всеми."""
+        menu = menu or QMenu(self)
+        for key, name in SEND.items():
+            menu.addAction(tr(name), lambda k=key: self.send.emit(k, self.selected() or self._paths(
+                [self.grid.item(i) for i in range(self.grid.count())])))
+        return menu
 
     def _update_buttons(self):
-        has = bool(self.tree.topLevelItemCount())
-        listed = self.stack.currentIndex() == 1
-        ready = listed and any(os.path.exists(it.data(0, PATH_ROLE)) for it in self.tree.selectedItems())
-        for b in [self.btn_show, *self.btn_to.values()]:
-            b.setEnabled(ready)
-            U.why(b, "" if ready else tr("Выбери файлы в списке."))
-        self.btn_view.setVisible(has)
-        self.btn_clear.setEnabled(has)
-        U.why(self.btn_clear, "" if has else tr("Список и так пуст."))
+        n, some = self.grid.count(), len(self.grid.selectedItems())
+        self.count.setText(tr("Принято: {n} {files}", n=num(n), files=plural(n, "файл|файла|файлов", "file|files")))
+        self.chosen.setText(tr("выбрано: {n}", n=num(some)) if some else "")
+        self.btn_do.setText(tr("Что сделать с выбранными") if some else tr("Что сделать со всеми"))
+        self.btn_do.updateGeometry()
 
     def clear_list(self):
-        self.pack = []
-        self.by_path.clear()
-        self.tree.clear()
-        self._show(0)
+        self.grid.clear()
+        self._show()
         if not self.busy:
             self._show_state()

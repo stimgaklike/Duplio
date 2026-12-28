@@ -38,6 +38,36 @@ class FindDuplicates(unittest.TestCase):
     def groups(self):
         return sorted(paths(g) for g in dupcore.find_duplicates(self.root).groups)
 
+    def only(self, *files, root=None):
+        return [sorted(os.path.basename(m.path) for m in g)
+                for g in dupcore.find_duplicates(root or self.root, only=list(files)).groups]
+
+    def test_copies_of_chosen_file_only(self):
+        one, two = os.urandom(300_000), os.urandom(300_000)          # один размер: отсеять обязано содержимое
+        for name, body in (("a/1.jpg", one), ("b/1 копия.jpg", one), ("a/2.jpg", two), ("b/2 копия.jpg", two)):
+            write(self.p(*name.split("/")), body)
+        self.assertEqual(self.only(self.p("a", "1.jpg")), [["1 копия.jpg", "1.jpg"]])
+        self.assertEqual(len(self.only(self.p("a", "1.jpg"), self.p("b", "2 копия.jpg"))), 2)
+
+    def test_chosen_file_outside_the_folder(self):
+        body = os.urandom(200_000)
+        write(self.p("дом", "мой.jpg"), body)
+        write(self.p("архив", "чужое имя.jpg"), body)
+        write(self.p("архив", "x.jpg"), b"1" * 999)
+        write(self.p("архив", "y.jpg"), b"1" * 999)
+        self.assertEqual(self.only(self.p("дом", "мой.jpg"), root=self.p("архив")), [["мой.jpg", "чужое имя.jpg"]])
+
+    def test_hard_link_of_chosen_file_is_not_a_copy(self):
+        write(self.p("a.jpg"), os.urandom(200_000))
+        os.makedirs(self.p("in"))
+        os.link(self.p("a.jpg"), self.p("in", "b.jpg"))
+        self.assertEqual(self.only(self.p("a.jpg"), root=self.p("in")), [])
+
+    def test_chosen_file_is_gone(self):
+        write(self.p("a.jpg"), b"1" * 500)
+        res = dupcore.find_duplicates(self.root, only=[self.p("нет.jpg")])
+        self.assertEqual((res.groups, len(res.errors)), ([], 1))
+
     def test_copies_in_nested_folders_under_other_names(self):
         photo = os.urandom(300_000)
         write(self.p("a", "IMG_1.jpg"), photo)

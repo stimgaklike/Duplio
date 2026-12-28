@@ -21,8 +21,9 @@ tmp_cfg = tempfile.mkdtemp(prefix="dup_cfg_")
 atexit.register(shutil.rmtree, tmp_cfg, True)          # убрать и при обрыве прогона
 settings.DIR, settings.PATH = tmp_cfg, os.path.join(tmp_cfg, "settings.json")
 
-from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtCore import QPoint, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QColor, QGuiApplication  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QLineEdit, QPushButton  # noqa: E402
 
 qapp = QApplication(sys.argv)
@@ -40,6 +41,9 @@ atexit.register(shutil.rmtree, root, True)
 dlcore.TOOLS = os.path.join(root, "tools")             # yt-dlp «ещё не скачан»
 FAKE = [sys.executable, os.path.join(os.path.dirname(__file__), "fake_ytdlp.py")]
 installed = []
+from test_metacore import make_video  # noqa: E402
+
+os.environ["FAKE_VIDEO"] = make_video(os.path.join(root, "настоящее.mp4"))
 
 
 def fake_refresh(progress=None, cancel=None):
@@ -54,6 +58,8 @@ answers = []
 ui_util.ask_yes_no = lambda parent, text, **k: answers.append(("yesno", text)) or True
 ui_util.info = lambda parent, text: answers.append(("info", text))
 ui_util.warn = lambda parent, text: answers.append(("warn", text))
+revealed = []
+ui_util.reveal = lambda path: revealed.append(path)          # не открывать настоящий Проводник
 slot_errors = []
 _hook = sys.excepthook
 sys.excepthook = lambda *exc: (slot_errors.append(exc), _hook(*exc))
@@ -62,6 +68,8 @@ cfg = settings.load()
 cfg["theme"] = mode
 cfg["dl_folder"] = os.path.join(root, "Загрузки")
 w = app.MainWindow(cfg)
+w.setMinimumSize(1040 + app.Rail.W, 700)      # как на обычном экране: у offscreen он всего 800 точек
+w.resize(1420, 880)
 w.show()
 d = w.download
 w.tabs.setCurrentWidget(d)
@@ -93,25 +101,67 @@ def shot(name):
     w.grab().save(os.path.join(shots, name))
 
 
-def cell_ink(row, col):
-    """Самый частый цвет точек букв в ячейке (края букв сглажены — берём частый, а не любой)."""
-    rect = d.tree.visualItemRect(row)
-    x0 = d.tree.header().sectionViewportPosition(col)
+def item_of(row):
+    return row.data(0, download_page.ITEM_ROLE)
+
+
+def state_ink(row):
+    """Самый частый цвет точек букв в начале строки «как идёт» (края букв сглажены — берём частый, а не любой)."""
+    d.tree.scrollToItem(row)
+    pump(0.1)
+    rect = d.row_look.state_rect(d.tree.visualItemRect(row), item_of(row))
     img = d.tree.viewport().grab().toImage()
     dpr = img.devicePixelRatio()
-    bg = img.pixelColor(int((x0 + 2) * dpr), int((rect.top() + 2) * dpr))
+    bg = img.pixelColor(int((rect.left() - 6) * dpr), int(rect.top() * dpr))
     inks = Counter()
     for y in range(int(rect.top() * dpr), int(rect.bottom() * dpr)):
-        for x in range(int((x0 + 4) * dpr), int((x0 + d.tree.columnWidth(col) - 4) * dpr)):
+        for x in range(int(rect.left() * dpr), int((rect.left() + 48) * dpr)):
             px = img.pixelColor(x, y)
             if abs(px.lightness() - bg.lightness()) > 60:
                 inks[px.name()] += 1
     return inks.most_common(1)[0][0] if inks else None
 
 
+def press(row, key):
+    """Настоящий щелчок мышью по кнопке строки."""
+    d.tree.scrollToItem(row)
+    pump(0.1)
+    spot = next(r.center() for b, r in d.row_look.places(d.tree.visualItemRect(row), item_of(row)) if b[0] == key)
+    QTest.mouseMove(d.tree.viewport(), spot)
+    pump(0.05)
+    hot = d.row_look.hot
+    QTest.mouseClick(d.tree.viewport(), Qt.LeftButton, Qt.NoModifier, spot)
+    return hot
+
+
+def row_problems():
+    """Кнопки строк — внутри строки, не друг на друге, надписи с полями; подписи не заезжают под кнопки."""
+    bad = []
+    for r in rows():
+        rect, item = d.tree.visualItemRect(r), item_of(r)
+        spots = d.row_look.places(rect, item)
+        for (b, place), nxt in zip(spots, spots[1:] + [None]):
+            if not rect.contains(place) or place.right() > d.tree.viewport().width():
+                bad.append(f"{b[0]} вне строки")
+            if nxt and place.right() >= nxt[1].left():
+                bad.append(f"{b[0]} налезла на {nxt[0][0]}")
+            if b[1] and place.width() - d.row_look_font.horizontalAdvance(b[1]) < 24:
+                bad.append(f"{b[0]}: мало полей")
+        if d.row_look.state_rect(rect, item).width() < 200:
+            bad.append("тексту мало места")
+    if d.tree.horizontalScrollBar().maximum() > 0:
+        bad.append("список прокручивается вбок")
+    return bad
+
+
 def near(a, b, tol=40):
     qa, qb = QColor(a), QColor(b)
     return max(abs(qa.red() - qb.red()), abs(qa.green() - qb.green()), abs(qa.blue() - qb.blue())) <= tol
+
+
+from PySide6.QtGui import QFontMetrics  # noqa: E402
+
+d.row_look_font = QFontMetrics(d.row_look.font)
 
 
 def rows():
@@ -138,39 +188,29 @@ def layout_problems():
 pump(0.5)
 tabs = [w.tabs.tabText(i) for i in range(w.tabs.count())]
 check("Скачать" in tabs and tabs[-1] == "Настройки", f"вкладка «Скачать» есть, «Настройки» последние ({tabs})")
-check(d.stack.currentIndex() == 0 and "появятся" in d.empty.text(), "пустой список — подсказка, что тут будет")
+mid = d.box.geometry().center().x()
+check(d.at_start and d.art.isVisible() and not d.tree.isVisible() and abs(mid - d.width() / 2) <= 2 and d.box.width() == download_page.BOX_W,
+      f"качать нечего — поле посередине, с картинкой (середина {mid} из {d.width()})")
 check(not d.btn_start.isEnabled() and d.btn_start.property(ui_util.WHY), "«Скачать» без ссылки недоступна и "
       "объясняет почему")
-check(not d.btn_stop.isEnabled() and d.btn_stop.property(ui_util.WHY), "«Остановить» без загрузок объясняет почему")
-check(d.quality.isVisible() and not d.audio.isVisible(), "у видео — качество, формата звука не видно")
-img = d.links.viewport().grab().toImage()
-field = Counter(img.pixelColor(x, y).name() for y in range(2, img.height() - 2, 3)
-                for x in range(img.width() - 40, img.width() - 4, 3)).most_common(1)[0][0]
-check(near(field, w.colors["surface2"], 6), f"поле ссылок — цвета полей темы ({field}, а не белое; "
-      f"тема {w.colors['surface2']})")
+check(not d.head.isVisible() and not d.bar.isVisible(), "пока качать нечего, кнопок списка и полосы нет")
+check(d.what_btn.text() == "Видео, лучшее качество", f"что скачается — одним списком: {d.what_btn.text()}")
+check(d.folder_btn.text().endswith("Загрузки") and cfg["dl_folder"] in d.folder_btn.toolTip(),
+      f"папка — на кнопке, целиком в подсказке ({d.folder_btn.text()})")
+at = d.links.mapTo(d, d.links.rect().topLeft())          # поле прозрачное: цвет — подложки, поэтому снимок всей вкладки
+img = d.grab().toImage()
+field = Counter(img.pixelColor(at.x() + x, at.y() + y).name() for y in range(4, d.links.height() - 4, 3)
+                for x in range(d.links.width() - 40, d.links.width() - 4, 3)).most_common(1)[0][0]
+check(near(field, w.colors["surface2"], 6), f"поле ссылок — цвета полей темы ({field}; "
+      f"тема {w.colors['bg']})")
 shot("qt_dl_empty.png")
-
-
-def ink_rows(widget):
-    """Строки точек с буквами (по экрану, в пикселях окна): (первая, последняя) или None."""
-    img = widget.grab().toImage()
-    dpr = img.devicePixelRatio()
-    bg = Counter(img.pixelColor(x, img.height() // 2).name() for x in range(0, img.width(), 2)).most_common(1)[0][0]
-    rows_ = [y for y in range(img.height())
-             if any(abs(img.pixelColor(x, y).lightness() - QColor(bg).lightness()) > 50
-                    for x in range(8, int(min(img.width(), 400 * dpr)), 2))]
-    top = widget.mapTo(w, widget.rect().topLeft()).y()
-    return (top + rows_[0] / dpr, top + rows_[-1] / dpr) if rows_ else None
 
 
 # поле ссылок: одна строка, растёт до четырёх, дальше — прокрутка
 ls = d.links.fontMetrics().lineSpacing()
 h1 = d.links.height()
 check(d.links.lines() == 1 and not d.links.verticalScrollBar().isVisible(), f"пустое поле — одна строка ({h1} px)")
-check(abs(h1 - d.folder.height()) <= 1, f"в одну строку поле ссылок как поле папки ({h1} и {d.folder.height()})")
-label_ink, field_ink = ink_rows(d.links_label), ink_rows(d.links.viewport())
-check(label_ink and field_ink and abs(label_ink[0] - field_ink[0]) <= 2,
-      f"«Ссылки» на одной линии с текстом поля (верх букв {label_ink}, {field_ink})")
+check(abs(h1 - d.btn_paste.height()) <= 2, f"в одну строку поле ссылок — как кнопки рядом ({h1} и {d.btn_paste.height()})")
 heights = {}
 for n in (2, 3, 4, 6):
     d.links.setPlainText("\n".join(f"https://example.com/v/{i}" for i in range(n)))
@@ -196,14 +236,12 @@ check(d.links.height() == h1, "очистили — снова одна стро
 
 # папка: выбранная остаётся и после перезапуска
 other = os.path.join(root, "Видео с сайтов")
-d.folder.setText(other)
-d.folder.editingFinished.emit()
+d.set_folder(other)
 settings.save(cfg)
 again = download_page.DownloadPage(settings.load(), w.colors)
-check(again.folder.text() == other, f"папка после «перезапуска» та же ({again.folder.text()})")
+check(again.folder_path() == other, f"папка после «перезапуска» та же ({again.folder_path()})")
 again.deleteLater()
-d.folder.setText(cfg["dl_folder"] if False else os.path.join(root, "Загрузки"))
-d.folder.editingFinished.emit()
+d.set_folder(os.path.join(root, "Загрузки"))
 
 # «Вставить»: в буфере текст со ссылками вперемешку
 QGuiApplication.clipboard().setText("Смотри https://example.com/v/ok и https://example.com/v/playlist")
@@ -261,7 +299,7 @@ ui_util.ask_agree = lambda *a, **k: answers.append(("agree", "")) or False      
 check(any("yt-dlp" in t and "github.com/yt-dlp" in t for k, t in answers), "перед первым скачиванием спрошено "
       "разрешение скачать yt-dlp, и сказано откуда")
 check(cfg.get("dl_allowed") is True, "разрешение запомнено")
-check(d.busy and d.btn_start.text() == "Добавить в очередь", "во время загрузки кнопка добавляет в очередь")
+check(d.busy and d.btn_start.text() == "Добавить в очередь" and d.btn_stop.isVisible() and d.bar.isVisible(), "во время загрузки кнопка добавляет в очередь")
 check(wait(lambda: not d.busy, 60), "очередь закончилась")
 check(installed == [True], "yt-dlp «скачан» один раз")
 texts = [(r.text(0), r.text(3)) for r in rows()]
@@ -272,22 +310,40 @@ check([t[0] for t in texts[1:3]] == ["Клип ok", "Клип playlist"] and tex
       f"видео из плейлиста: первое уже скачано («Уже есть в папке»), второе скачалось ({texts[1:3]})")
 check(texts[3][1] == "Сайт не отдал видео. Проверь, что оно открывается в браузере.", "403 — понятная причина")
 check(texts[4][1].startswith("Видео защищено от копирования"), "DRM — не качаем и говорим почему")
-check(near(cell_ink(rows()[0], 3), w.colors["keep"]), f"«Готово» — зелёным ({cell_ink(rows()[0], 3)})")
-check(near(cell_ink(rows()[3], 3), w.colors["danger"]), f"причина — красным ({cell_ink(rows()[3], 3)})")
+check(near(state_ink(rows()[0]), w.colors["keep"]), f"«Готово» — зелёным ({state_ink(rows()[0])})")
+check(near(state_ink(rows()[3]), w.colors["danger"]), f"причина — красным ({state_ink(rows()[3])})")
 check("Скачано: 2" in d.step_text.text() and "не получилось: 2" in d.step_text.text(),
       f"итог: сколько скачано и сколько нет ({d.step_text.text()})")
 files = sorted(os.listdir(cfg["dl_folder"]))
 check(files == ["Клип ok [ok].mp4", "Клип playlist [playlist].mp4"], f"в папке ровно скачанное ({files})")
 shot("qt_dl_done.png")
 
-# без выбора кнопки «Сжать» и т. п. недоступны и объясняют; с выбором — отдают файл во вкладку
-check(not d.btn_to["compress"].isEnabled() and d.btn_to["compress"].property(ui_util.WHY),
-      "«Сжать» без выбранного файла недоступна и объясняет почему")
+# картинки, кнопки в строках, меню
+check(wait(lambda: all(not rows()[i].icon(0).isNull() for i in (0, 1, 2)), 20),
+      "у скачанного видео — кадр в строке, и у второй строки с тем же файлом тоже")
+check(rows()[3].icon(0).isNull(), "у не скачанного — просто значок")
+box = d.tree.visualItemRect(rows()[0])
+img = d.tree.viewport().grab(box).toImage()
+seen_colors = {img.pixelColor(x, y).name() for x in range(12, 108, 6) for y in range(16, 68, 6)}
+check(len(seen_colors) > 6, f"кадр и правда нарисован ({len(seen_colors)} цветов)")
+check(not row_problems(), f"кнопки строк на месте: {row_problems()}")
+shot("qt_dl_rows.png")
+hot = press(rows()[0], "show")
+check(revealed == [os.path.join(cfg["dl_folder"], "Клип ok [ok].mp4")] and hot[1] == "show",
+      f"«Показать» — файл в папке, кнопка под мышью подсвечена ({revealed}, {hot})")
+check(not rows()[0].isSelected(), "щелчок по кнопке строку не выделяет")
+press(rows()[3], "again")
+check(wait(lambda: not d.busy and rows()[3].text(3).startswith("Сайт не отдал"), 30), "«Ещё раз» — попробовали снова")
+check(not d.btn_stop.isVisible() and not d.bar.isVisible() and d.btn_all.isVisible() and d.btn_clear.isVisible(),
+      "закончилось — вместо «Остановить всё» «Всё скачанное» и «Очистить список»")
+menu = [a.text() for a in d.row_menu(item_of(rows()[0])).actions() if a.text()]
+check(menu == ["Открыть", "Показать в папке", "Сжать", "Конвертировать", "Убрать метаданные", "Убрать из списка",
+               "Скопировать ссылку"], f"под «⋯» — что сделать с файлом: {menu}")
+check("Сжать" not in [a.text() for a in d.row_menu(item_of(rows()[3])).actions()], "у не скачанного сжимать не предлагаем")
 rows()[0].setSelected(True)
 rows()[3].setSelected(True)                     # не скачанное — не уходит
 pump(0.1)
-check(d.btn_to["compress"].isEnabled(), "выбран скачанный файл — «Сжать» доступна")
-d.btn_to["compress"].click()
+next(a for a in d.row_menu(item_of(rows()[0])).actions() if a.text() == "Сжать").trigger()
 pump(0.3)
 check(w.tabs.currentWidget() is w.compress, "«Сжать» открывает вкладку «Сжатие»")
 check(list(w.compress.drop_files or []) == [os.path.join(cfg["dl_folder"], "Клип ok [ok].mp4")],
@@ -295,9 +351,10 @@ check(list(w.compress.drop_files or []) == [os.path.join(cfg["dl_folder"], "Кл
 w.tabs.setCurrentWidget(d)
 
 # «Только звук»: качество кадра прячется, видео рядом не пропадает
-d.kind_btns["audio"].click()
+d.what_btns["audio:mp3"].click()
 pump(0.1)
-check(not d.quality.isVisible() and d.audio.isVisible(), "у звука — формат, качества кадра не видно")
+check(d.what_btn.text() == "Только звук, MP3" and (cfg["dl_kind"], cfg["dl_audio"]) == ("audio", "mp3"),
+      f"звук — тем же списком ({d.what_btn.text()})")
 d.links.setPlainText("https://example.com/v/ok")
 d.start()
 check(wait(lambda: not d.busy, 60), "звук скачался")
@@ -305,7 +362,8 @@ check(rows()[-1].text(1) == "MP3" and rows()[-1].text(3) == "Готово", f"с
       f"{rows()[-1].text(3)})")
 files = sorted(os.listdir(cfg["dl_folder"]))
 check("Клип ok [ok].mp4" in files and "Клип ok [ok].mp3" in files, f"видео осталось рядом со звуком ({files})")
-d.kind_btns["video"].click()
+check(rows()[-1].icon(0).isNull(), "у песни — нотка вместо кадра")
+d.what_btns["video:best"].click()
 
 # остановка: строка «Остановлено», процесс не висит
 os.environ["FAKE_CHILD_PID"] = os.path.join(root, "child.pid")
@@ -314,6 +372,17 @@ d.start()
 check(wait(lambda: any(r.text(3).startswith("10 %") for r in rows()), 30), "ход видно в строке («10 % · …»)")
 slow = next(r for r in rows() if r.text(3).startswith("10 %"))
 check("осталось" in slow.text(3) and "/с" in slow.text(3), f"в ходе — скорость и сколько осталось ({slow.text(3)})")
+shot("qt_dl_work.png")
+press(rows()[-1], "drop")                        # крестик у ждущего — из очереди
+check(len(d.queue) == len(rows()) and rows()[-1] is slow and d.busy, "крестик у ждущего убрал его, остальное идёт")
+d.links.setPlainText("https://example.com/v/ok")
+d.start()
+press(slow, "drop")                              # крестик у того, что скачивается, — остановить только его
+check(wait(lambda: not d.busy, 30) and slow.text(3) == "Остановлено" and rows()[-1].text(3) == "Уже есть в папке",
+      f"остановлено только оно, следующее дошло ({slow.text(3)}, {rows()[-1].text(3)})")
+d.links.setPlainText("https://example.com/v/slow\nhttps://example.com/v/ok")
+d.start()
+check(wait(lambda: any(r.text(3).startswith("10 %") for r in rows()), 30), "снова идёт")
 d.stop()
 check(wait(lambda: not d.busy, 30), "«Остановить» останавливает")
 check(rows()[-2].text(3) == "Остановлено" and rows()[-1].text(3) == "Остановлено",
@@ -323,17 +392,8 @@ check(wait(lambda: not d.busy and rows()[-1].text(3) == "Уже есть в па
 
 # «Очистить список» — уходит всё, файлы остаются
 d.clear_list()
-check(d.tree.topLevelItemCount() == 0 and d.stack.currentIndex() == 0, "список очищен, снова подсказка")
+check(d.tree.topLevelItemCount() == 0 and d.at_start and d.art.isVisible(), "список очищен — снова начало")
 check(len(os.listdir(cfg["dl_folder"])) == 3, "файлы в папке остались")
-
-# путь вписали руками и сразу «Скачать» (поле не теряло фокус) — папка тоже запоминается
-typed = os.path.join(root, "Вписано руками")
-d.folder.setText(typed)
-d.links.setPlainText("https://example.com/v/ok")
-d.start()
-check(wait(lambda: not d.busy, 30) and cfg.get("dl_folder") == typed and settings.load()["dl_folder"] == typed,
-      f"вписанная папка запомнена и записана в настройки ({cfg.get('dl_folder')})")
-d.clear_list()
 
 check(not any(k == "agree" for k, t in answers), "условие показано один раз")
 
@@ -342,6 +402,11 @@ w.resize(w.minimumWidth(), w.minimumHeight())
 pump(0.6)
 check(d.minimumSizeHint().height() <= d.height(), f"вкладка влезает в окно минимального размера "
       f"({d.minimumSizeHint().height()} ≤ {d.height()})")
+d.links.setPlainText("https://example.com/v/ok\nhttps://example.com/v/forbid_always\nhttps://example.com/v/drm")
+d.start()
+check(wait(lambda: not d.busy, 30), "в малом окне качается")
+pump(0.3)
+check(not row_problems(), f"и в малом окне кнопки строк на месте: {row_problems()}")
 probs = layout_problems()
 check(not probs, f"в окне минимального размера ничего не сплющено и не обрезано {probs}")
 shot("qt_dl_min.png")

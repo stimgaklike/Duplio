@@ -5,19 +5,21 @@ import threading
 import time
 from datetime import datetime
 
-from PySide6.QtCore import QEvent, QModelIndex, QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QImageReader, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
-                               QHeaderView, QLabel, QLineEdit, QMenu, QProgressBar, QPushButton, QScrollArea,
+from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QBrush, QColor, QFont, QImageReader, QKeySequence, QPainter, QPainterPath, QPixmap,
+                           QShortcut)
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDialog, QFileDialog, QFrame,
+                               QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView, QMenu, QProgressBar, QPushButton, QScrollArea,
                                QSizePolicy, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import dupcore
+import start_page
 import ui_util as U
+from glyphs import GlyphButton
 from logs import log
 from i18n import num, plural, tr
 
-LOAD_NAMES = {"gentle": "бережная", "normal": "обычная", "fast": "быстрая (для SSD)"}
 FILE_ROLE = Qt.UserRole
 
 
@@ -70,65 +72,78 @@ class RowTint(QStyledItemDelegate):
 
 # ---------------------------------------------------------------- карточка файла в сравнении
 
+CARD_W, CARD_GAP = 234, 14
+
+
 class FileCard(QFrame):
     clicked = Signal(object)          # MediaFile
     toggle = Signal(object)
     preview = Signal(object)
+    only = Signal(object)             # оставить только эту
 
     def __init__(self, mf, short_dir, colors):
         super().__init__(objectName="fileCard")
-        self.mf = mf
-        self.colors = colors
+        self.mf, self.colors, self.dir = mf, colors, short_dir
+        self.img, self.marked = None, False
         self.setCursor(Qt.PointingHandCursor)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(6)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(3)
         self.thumb = QLabel(objectName="thumb")
         self.thumb.setAlignment(Qt.AlignCenter)
-        self.thumb.setFixedSize(QSize(208, 150))
         self.thumb.setText("🎬" if mf.is_video else ("🖼" if mf.is_image else "📄"))
         self.thumb.setToolTip(tr("Двойной щелчок — быстрый просмотр"))
         lay.addWidget(self.thumb, 0, Qt.AlignHCenter)
-        self.name = U.label(os.path.basename(mf.path), "strong")
-        self.name.setToolTip(mf.path)
-        lay.addWidget(self.name)
-        self.folder = U.label(short_dir, "muted")
+        lay.addSpacing(6)
+        self.pill = QLabel()
+        lay.addWidget(self.pill)
+        self.folder = U.label("", "strong")               # где лежит — главное: сами файлы одинаковые
         self.folder.setToolTip(os.path.dirname(mf.path))
         lay.addWidget(self.folder)
-        lay.addWidget(U.label(f"{dupcore.human_size(mf.size)} · {fmt_date(mf.mtime)}", "small"))
+        self.name = U.label("", "muted")
+        self.name.setToolTip(mf.path)
+        lay.addWidget(self.name)
+        lay.addWidget(U.label(fmt_date(mf.mtime), "muted"))
+        lay.addSpacing(6)
         row = QHBoxLayout()
-        row.setSpacing(8)
-        self.pill = QLabel()
-        row.addWidget(self.pill)
-        row.addStretch()
+        row.setSpacing(6)
         self.btn = QPushButton()
         self.btn.clicked.connect(lambda: self.toggle.emit(self.mf))
-        row.addWidget(self.btn)
+        row.addWidget(self.btn, 1)
+        self.more = GlyphButton(colors, "more")
+        self.more.setToolTip(tr("Ещё"))
+        self.more.clicked.connect(self._menu)
+        row.addWidget(self.more)
         lay.addLayout(row)
-        links = QHBoxLayout()
-        links.setSpacing(14)
-        for text, fn in ((tr("Открыть"), lambda: U.open_file(mf.path)),
-                         (tr("Показать в папке"), lambda: U.reveal(mf.path))):
-            b = QPushButton(text, objectName="link")
-            b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(fn)
-            links.addWidget(b)
-        links.addStretch()
-        lay.addLayout(links)
-        self.setFixedWidth(234)
-        self._elide()
+        self.set_width(CARD_W)
 
-    def _elide(self):
-        fm = self.name.fontMetrics()
-        self.name.setText(fm.elidedText(os.path.basename(self.mf.path), Qt.ElideMiddle, 206))
-        self.folder.setText(self.folder.fontMetrics().elidedText(self.folder.text(), Qt.ElideMiddle, 206))
+    def _menu(self):
+        menu = QMenu(self)
+        menu.addAction(tr("Открыть"), lambda: U.open_file(self.mf.path))
+        menu.addAction(tr("Показать в папке"), lambda: U.reveal(self.mf.path))
+        menu.addAction(tr("Быстрый просмотр  (пробел)"), lambda: self.preview.emit(self.mf))
+        menu.addSeparator()
+        menu.addAction(tr("Оставить этот, остальные отметить"), lambda: self.only.emit(self.mf))
+        menu.exec(self.more.mapToGlobal(self.more.rect().bottomLeft()))
+
+    def set_width(self, width):
+        self.setFixedWidth(width)
+        inner = width - 20
+        self.thumb.setFixedSize(QSize(inner, round(inner * .74)))
+        for label, text in ((self.folder, self.dir), (self.name, os.path.basename(self.mf.path))):
+            label.ensurePolished()
+            label.setText(label.fontMetrics().elidedText(text, Qt.ElideMiddle, inner))
+        self._draw()
 
     def set_state(self, marked, current):
         self.setProperty("marked", "true" if marked else "false")
         self.setProperty("current", "true" if current else "false")
         self.pill.setObjectName("pillDel" if marked else "pillKeep")
-        self.pill.setText(tr("Удалить") if marked else tr("Оставить"))
+        self.pill.setText(tr("В Корзину") if marked else tr("Останется"))
         self.btn.setText(tr("Оставить") if marked else tr("Удалить"))
+        if marked != self.marked:
+            self.marked = marked
+            self._draw()
         U.repolish(self)
         U.repolish(self.pill)
         U.repolish(self.thumb)
@@ -136,8 +151,23 @@ class FileCard(QFrame):
     def set_image(self, img):
         if img is None or img.isNull():
             return
-        pm = QPixmap.fromImage(img).scaled(self.thumb.size() - QSize(8, 8), Qt.KeepAspectRatio,
-                                           Qt.SmoothTransformation)
+        self.img = img
+        self._draw()
+
+    def _draw(self):
+        """Картинка под размер карточки; та, что уйдёт в Корзину, — бледная."""
+        if self.img is None:
+            return
+        pm = QPixmap.fromImage(self.img).scaled(self.thumb.size() - QSize(8, 8), Qt.KeepAspectRatio,
+                                                Qt.SmoothTransformation)
+        if self.marked:
+            pale = QPixmap(pm.size())
+            pale.fill(Qt.transparent)
+            p = QPainter(pale)
+            p.setOpacity(.5)
+            p.drawPixmap(0, 0, pm)
+            p.end()
+            pm = pale
         self.thumb.setPixmap(pm)
 
     def mousePressEvent(self, e):
@@ -148,7 +178,111 @@ class FileCard(QFrame):
         self.preview.emit(self.mf)
 
 
-# ---------------------------------------------------------------- быстрый просмотр
+# ---------------------------------------------------------------- крупный вид: группа — строка с картинкой
+
+class GroupsModel(QAbstractListModel):
+    """Строки берутся прямо из page.groups: своей копии нет, поэтому разойтись им не с чем."""
+
+    def __init__(self, page):
+        super().__init__(page)
+        self.page = page
+
+    def rowCount(self, _parent=QModelIndex()):
+        return len(self.page.groups)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if role in (Qt.DisplayRole, Qt.ToolTipRole) and index.row() < len(self.page.groups):
+            g = self.page.groups[index.row()]
+            return os.path.basename(g[0].path) if role == Qt.DisplayRole else "\n".join(m.path for m in g[:12])
+        return None
+
+
+class GroupRow(QStyledItemDelegate):
+    H, PIC = 76, 60
+
+    def __init__(self, page):
+        super().__init__(page)
+        self.page, self.small = page, {}                  # путь → уменьшенная картинка
+
+    def sizeHint(self, _option, _index):
+        return QSize(200, self.H)
+
+    def _picture(self, m):
+        pic = self.small.get(m.path)
+        if pic is None and (m.is_image or m.is_video):
+            img = self.page.thumbs.get(m.path)
+            if img is not None and not img.isNull():
+                side = self.PIC * 2
+                img = img.scaled(side, side, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                pic = QPixmap.fromImage(img.copy((img.width() - side) // 2, (img.height() - side) // 2, side, side))
+                if len(self.small) > 400:
+                    self.small.clear()
+                self.small[m.path] = pic
+        return pic
+
+    def paint(self, p, option, index):
+        if index.row() >= len(self.page.groups):
+            return
+        g, c, r = self.page.groups[index.row()], self.page.colors, option.rect.adjusted(0, 2, -8, -2)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        fill = "selection" if option.state & QStyle.State_Selected else \
+            "hover" if option.state & QStyle.State_MouseOver else None
+        if fill:
+            plate = QPainterPath()
+            plate.addRoundedRect(QRectF(r), 8, 8)
+            p.fillPath(plate, QColor(c[fill]))
+        box = QRect(r.left() + 6, r.top() + 6, self.PIC, self.PIC)
+        hole = QPainterPath()
+        hole.addRoundedRect(QRectF(box), 6, 6)
+        p.setClipPath(hole)
+        pic = self._picture(g[0])
+        if pic is not None:
+            p.drawPixmap(box, pic)
+        else:
+            p.fillRect(box, QColor(c["surface2"]))
+            p.setPen(QColor(c["muted"]))
+            p.drawText(box, Qt.AlignCenter, os.path.splitext(g[0].path)[1][1:5].upper() or "?")
+        p.setClipping(False)
+        n = sum(m.path in self.page.marked for m in g)
+        font = QFont(option.font)
+        font.setPixelSize(15)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QColor(c["text"]))
+        size = dupcore.human_size(g[0].size * n) if n else tr("все остаются")
+        if not n:
+            font.setBold(False)
+            p.setFont(font)
+            p.setPen(QColor(c["muted"]))
+        wide = p.fontMetrics().horizontalAdvance(size)
+        right = QRect(r.right() - 12 - wide, r.top(), wide + 2, r.height())
+        p.drawText(right, Qt.AlignVCenter | Qt.AlignLeft, size)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QColor(c["text"]))
+        x = box.right() + 14
+        room = right.left() - 14 - x
+        name = p.fontMetrics().elidedText(os.path.basename(g[0].path), Qt.ElideMiddle, room)
+        p.drawText(QRect(x, r.top() + 14, room, 22), Qt.AlignVCenter | Qt.AlignLeft, name)
+        font.setBold(False)
+        font.setPixelSize(14)
+        p.setFont(font)
+        p.setPen(QColor(c["muted"]))
+        p.drawText(QRect(x, r.top() + 37, room, 20), Qt.AlignVCenter | Qt.AlignLeft,
+                   tr("{n} {copies} по {size}", n=num(len(g)), copies=plural(len(g), "копия|копии|копий", "copy|copies"),
+                      size=dupcore.human_size(g[0].size)))
+        p.restore()
+
+
+def when_text(ts):
+    """Когда искали: «сегодня», «вчера» или дата."""
+    days = (datetime.now().date() - datetime.fromtimestamp(ts).date()).days
+    return tr("Сегодня") if days <= 0 else tr("Вчера") if days == 1 else fmt_date(ts).split()[0]
+
+
+# ---------------------------------------------------------------- быстрый просмотр# ---------------------------------------------------------------- быстрый просмотр
 
 class QuickLook(QDialog):
     """Большой просмотр файла группы: стрелки — соседние копии, пробел или Esc — закрыть."""
@@ -253,10 +387,12 @@ class QuickLook(QDialog):
 # ---------------------------------------------------------------- вкладка
 
 class DupsPage(QWidget):
+    outcome = ""                      # чем кончилась последняя работа: ok, warn (не всё вышло), fail; "" — нечего сказать
     title_changed = Signal(str)
     finished = Signal(int, object)        # групп, байт к удалению — для уведомления из трея
-    go_settings = Signal()
     settings_changed = Signal()
+
+    FOLDER_KEY, RECENT_KEY = "last_folder", "dup_recent"
 
     def __init__(self, cfg, thumbs, colors):
         super().__init__(objectName="page")
@@ -287,99 +423,223 @@ class DupsPage(QWidget):
         self.ticker = QTimer(self, interval=1000)
         self.ticker.timeout.connect(self._tick)
         self._build()
-        self.set_load_text()
         self._set_busy(False)
 
     # ---------- раскладка
 
     def _build(self):
-        root = QVBoxLayout(self)
-        root.setContentsMargins(28, 20, 28, 20)
-        root.setSpacing(16)
-
-        head = QVBoxLayout()
-        head.setSpacing(4)
-        head.addWidget(U.label(tr("Поиск дубликатов"), "title"))
-        head.addWidget(U.label(tr("Находит одинаковые файлы во всех вложенных папках и убирает лишние копии "
-                                  "в Корзину."), "muted"))
-        root.addLayout(head)
-
-        card, cl = U.card()
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(12)
-        grid.setColumnMinimumWidth(0, 96)
-        grid.addWidget(U.label(tr("Папка"), "strong"), 0, 0)
+        self.setProperty("roomy", True)                 # шрифт крупнее
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.pages = QStackedWidget()                    # 0 — «Где искать?», 1 — поиск и находки
+        outer.addWidget(self.pages)
         self.folder = QLineEdit(self.cfg.get("last_folder", ""))
+        self._build_kinds()
+        self.start_page = start_page.StartPage(
+            self, "dups", tr("Где искать дубликаты?"), tr("Выбери папку или перетащи её сюда"), (self.kinds_btn,),
+            ("copies", tr("Копии одного файла"), tr("Выбери один файл — найду в папке только его копии")))
+        self.pages.addWidget(self.start_page)
+        self.pages.addWidget(self._build_work())
+        self._kinds_changed()
+        self._set_view(self.cfg.get("dup_view", "big"))
+
+    def _build_kinds(self):
+        """Что искать — галочками в выпадающем списке; кнопка говорит, что выбрано."""
+        self.kinds_popup = U.Popup(self, self.colors)
+        self.kinds_popup.closed.connect(self._show_hint)
+        self.chips = {}
+        for key, (name, _exts) in dupcore.KINDS.items():
+            b = U.PopupRow(tr(name))
+            b.setChecked(key in self.cfg.get("kinds", dupcore.DEFAULT_KINDS))
+            b.toggled.connect(self._kinds_changed)
+            self.kinds_popup.lay.addWidget(b)
+            self.chips[key] = b
+
+        self.kinds_btn = GlyphButton(self.colors, "chevron", " ", right=True)
+        self.kinds_btn.setToolTip(tr("Что искать"))
+        self.kinds_btn.popup = self.kinds_popup
+        self.kinds_btn.clicked.connect(lambda: self.kinds_popup.toggle_at(self.kinds_btn))
+
+    def recent_text(self, r):
+        return when_text(r["when"]) + ", " + (
+            tr("удалено копий: {n}", n=num(r["gone"])) if r["gone"] else
+            tr("лишних копий: {n}", n=num(r["extra"])) if r["extra"] else tr("копий не было"))
+
+    def _remember(self, extra=0, gone=0, new=True):
+        """Папка — в недавние: сколько нашлось и сколько удалили."""
+        old = self.cfg.get("dup_recent", [])
+        same = [r for r in old if os.path.normcase(r["path"]) == os.path.normcase(self.scan_root)]
+        if new or not same:
+            row = {"path": self.scan_root, "when": int(time.time()), "extra": extra, "gone": gone}
+        else:
+            row = same[0] | {"when": int(time.time()), "gone": same[0]["gone"] + gone}
+        self.cfg["dup_recent"] = [row, *(r for r in old if r not in same)][:3]
+        self.settings_changed.emit()
+        self.start_page.fill()
+
+    def set_folder(self, path):
+        """Папку выбрали — к поиску. Не по смене текста: ту же самую папку, что была в прошлый раз, тоже выбирают."""
+        self.folder.setText(path)
+        self.pages.setCurrentIndex(1)
+
+    def use_folder(self, path):
+        self.set_folder(path)
+        self.btn_scan.setFocus()
+
+    def _build_work(self):
+        page = QWidget()
+        root = QVBoxLayout(page)
+        root.setContentsMargins(28, 22, 28, 20)
+        root.setSpacing(14)
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
         self.folder.setAcceptDrops(False)        # файлы бросают на окно целиком — поле их не перехватывает
         self.folder.setPlaceholderText(tr("Например, E:\\ или C:\\Users\\Имя\\Pictures"))
         self.folder.returnPressed.connect(self.start_scan)
-        frow = QHBoxLayout()
-        frow.setSpacing(8)
-        frow.addWidget(self.folder, 1)
-        choose = QPushButton(tr("Выбрать…"))
+        top.addWidget(self.folder, 1)
+        self.btn_recent = start_page.recent_button(self)
+        top.addWidget(self.btn_recent)
+        choose = GlyphButton(self.colors, "folder", tr("Папка…"))
         choose.clicked.connect(self.choose)
-        frow.addWidget(choose)
-        grid.addLayout(frow, 0, 1)
-        grid.addWidget(U.label(tr("Что искать"), "strong"), 1, 0)
-        chips = QHBoxLayout()
-        chips.setSpacing(8)
-        self.chips = {}
-        for key, (name, _exts) in dupcore.KINDS.items():
-            b = QPushButton(tr(name), objectName="chip", checkable=True)
-            b.setCursor(Qt.PointingHandCursor)
-            b.setChecked(key in self.cfg.get("kinds", dupcore.DEFAULT_KINDS))
-            b.toggled.connect(self._kinds_changed)
-            chips.addWidget(b)
-            self.chips[key] = b
-        chips.addStretch()
-        grid.addLayout(chips, 1, 1)
-        self.hint = U.label("", "warn", wrap=True)
-        grid.addWidget(self.hint, 2, 1)
-        cl.addLayout(grid)
-        act = QHBoxLayout()
-        act.setSpacing(8)
-        self.load_text = U.label("", "muted")
-        act.addWidget(self.load_text)
-        change = QPushButton(tr("Изменить"), objectName="link")
-        change.setCursor(Qt.PointingHandCursor)
-        change.clicked.connect(self.go_settings.emit)
-        act.addWidget(change)
-        act.addStretch()
+        top.addWidget(choose)
+        self.btn_files = GlyphButton(self.colors, "copies", tr("Найти копии файла…"))
+        self.btn_files.setToolTip(tr("Выбери один файл — найду в папке только его копии"))
+        self.btn_files.clicked.connect(self.choose_files)
+        top.addWidget(self.btn_files)
+        top.addWidget(self.kinds_btn)
         self.btn_stop = QPushButton(tr("Остановить"))
         self.btn_stop.clicked.connect(self.stop_scan)
-        act.addWidget(self.btn_stop)
+        top.addWidget(self.btn_stop)
         self.btn_scan = QPushButton(tr("Начать поиск"), objectName="accent")
         self.btn_scan.clicked.connect(self.start_scan)
-        act.addWidget(self.btn_scan)
-        cl.addLayout(act)
-        root.addWidget(card)
+        top.addWidget(self.btn_scan)
+        root.addLayout(top)
+        self.only = None                         # искать копии только этих файлов (None — все)
+        self.only_row = QWidget()
+        orow = QHBoxLayout(self.only_row)
+        orow.setContentsMargins(0, 0, 0, 0)
+        orow.setSpacing(10)
+        self.only_note = U.label("", "strong")
+        orow.addWidget(self.only_note)
+        reset = QPushButton(tr("Искать все копии"), objectName="link")
+        reset.clicked.connect(lambda: self.use_only(None))
+        orow.addWidget(reset)
+        orow.addStretch()
+        self.only_row.hide()
+        root.addWidget(self.only_row)
+        self.hint = U.label("", "warn", wrap=True)
+        root.addWidget(self.hint)
 
-        prog = QVBoxLayout()
-        prog.setSpacing(6)
-        top = QHBoxLayout()
-        self.step_text = U.label(tr("Выбери папку и нажми «Начать поиск»."), "strong")
-        top.addWidget(self.step_text)
-        top.addStretch()
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self.step_text = U.label(tr("Нажми «Начать поиск»"), "h2")
+        head.addWidget(self.step_text)
         self.elapsed = U.label("", "muted")
-        top.addWidget(self.elapsed)
-        prog.addLayout(top)
+        head.addWidget(self.elapsed)
+        head.addStretch()
+        self.btn_errors = QPushButton(objectName="link")
+        self.btn_errors.clicked.connect(self.show_errors)
+        self.btn_errors.hide()
+        head.addWidget(self.btn_errors)
+        self.found_tools = QWidget()                     # правило и вид — когда уже есть что показывать
+        tools = QHBoxLayout(self.found_tools)
+        tools.setContentsMargins(0, 0, 0, 0)
+        tools.setSpacing(8)
+        tools.addWidget(U.label(tr("Оставлять"), "muted"))
+        self.rule = QComboBox()
+        for key, name in dupcore.KEEP_RULES.items():
+            self.rule.addItem(tr(name), key)
+        self.rule.setCurrentIndex(max(0, self.rule.findData(self.cfg.get("keep_rule", "oldest"))))
+        self._rule_index = self.rule.currentIndex()
+        self.rule.currentIndexChanged.connect(self._rule_changed)
+        tools.addWidget(self.rule)
+        self.view_btns, group = {}, QButtonGroup(self)
+        for key, glyph, tip in (("big", "grid", tr("Крупно, с картинками")), ("rows", "rows", tr("Строками"))):
+            b = GlyphButton(self.colors, glyph, name="view")
+            b.setCheckable(True)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _=False, k=key: self._set_view(k, save=True))
+            group.addButton(b)
+            tools.addWidget(b)
+            self.view_btns[key] = b
+        self.btn_unmark = QPushButton(tr("Снять отметки"))
+        self.btn_unmark.setToolTip(tr("Снять все отметки: ничего не удалять, пока не отметишь"))
+        self.btn_unmark.clicked.connect(self.unmark_all)
+        tools.addWidget(self.btn_unmark)
+        head.addWidget(self.found_tools)
+        root.addLayout(head)
         self.bar = QProgressBar(textVisible=False, maximum=1000)
-        prog.addWidget(self.bar)
+        root.addWidget(self.bar)
         self.status = U.label("", "muted", wrap=True)
-        prog.addWidget(self.status)
-        root.addLayout(prog)
+        root.addWidget(self.status)
 
         split = QSplitter(Qt.Horizontal)
         split.setChildrenCollapsible(False)
-        split.setHandleWidth(16)          # зазор между списком и сравнением (ширину ручки стиль не задаёт)
+        split.setHandleWidth(28)          # зазор между списком и сравнением (ширину ручки стиль не задаёт)
         self.stack = QStackedWidget()
         self.empty = U.label(tr("Здесь появятся найденные копии."), "empty")
         self.empty.setAlignment(Qt.AlignCenter)
         self.empty.setWordWrap(True)
-        empty_box, eb = U.card()
-        eb.addWidget(self.empty)
-        self.stack.addWidget(empty_box)
+        self.stack.addWidget(self.empty)
+        self._build_tree()
+        self.stack.addWidget(self.tree)
+        self.model = GroupsModel(self)
+        self.row = GroupRow(self)
+        self.big = QListView(objectName="groups")
+        self.big.setModel(self.model)
+        self.big.setItemDelegate(self.row)
+        self.big.setUniformItemSizes(True)
+        self.big.setMouseTracking(True)
+        self.big.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.big.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.big.selectionModel().currentChanged.connect(self._big_changed)
+        QShortcut(QKeySequence(Qt.Key_Space), self.big, activated=self.quick_look, context=Qt.WidgetShortcut)
+        self.stack.addWidget(self.big)
+        split.addWidget(self.stack)
+
+        side = QWidget()
+        cmp = QVBoxLayout(side)
+        cmp.setContentsMargins(0, 0, 0, 0)
+        cmp.setSpacing(4)
+        cmp_top = QHBoxLayout()
+        cmp_top.setSpacing(12)
+        self.cmp_title = U.label("", "h2")
+        cmp_top.addWidget(self.cmp_title)
+        cmp_top.addStretch()
+        self.cmp_info = U.label("", "muted")
+        cmp_top.addWidget(self.cmp_info)
+        cmp.addLayout(cmp_top)
+        self.cmp_hint = U.label(tr("Выбери группу слева — здесь появятся все её копии."), "muted", wrap=True)
+        cmp.addWidget(self.cmp_hint)
+        self.cmp_scroll = QScrollArea(widgetResizable=True)
+        self.cmp_scroll.setFrameShape(QFrame.NoFrame)
+        self.cmp_body = QWidget()
+        self.cmp_grid = QGridLayout(self.cmp_body)
+        self.cmp_grid.setContentsMargins(0, 6, 0, 0)
+        self.cmp_grid.setSpacing(CARD_GAP)
+        self.cmp_grid.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.cmp_scroll.setWidget(self.cmp_body)
+        cmp.addWidget(self.cmp_scroll, 1)
+        side.setMinimumWidth(270)
+        self.side = side
+        split.addWidget(side)
+        split.setStretchFactor(0, 2)
+        split.setStretchFactor(1, 3)
+        self.split = split
+        root.addWidget(split, 1)
+
+        totals = QHBoxLayout()
+        totals.setSpacing(10)
+        self.summary = U.label("", "muted")
+        totals.addWidget(self.summary, 1)
+        self.btn_delete = GlyphButton(self.colors, "trash", tr("Удалить в Корзину"), name="danger")
+        self.btn_delete.clicked.connect(self.delete_marked)
+        totals.addWidget(self.btn_delete)
+        root.addLayout(totals)
+        return page
+
+    def _build_tree(self):
         self.tree = QTreeWidget()
         self.tree.setColumnCount(5)
         self.tree.setHeaderLabels([tr("Удалить"), tr("Файл"), tr("Размер"), tr("Изменён"), tr("Где лежит")])
@@ -394,79 +654,49 @@ class DupsPage(QWidget):
         hdr = self.tree.header()
         hdr.setStretchLastSection(True)
         hdr.setSectionResizeMode(0, QHeaderView.Fixed)
-        self.tree.setColumnWidth(0, 76)
-        self.tree.setColumnWidth(1, 250)
+        self.tree.setColumnWidth(0, 80)
+        self.tree.setColumnWidth(1, 240)
         self.tree.setColumnWidth(2, 90)
-        self.tree.setColumnWidth(3, 140)
+        self.tree.setColumnWidth(3, 146)
         hdr.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.tree.itemChanged.connect(self._item_changed)
         self.tree.currentItemChanged.connect(self._current_changed)
         self.tree.itemDoubleClicked.connect(self._double)
         self.tree.setMouseTracking(True)
         self.tree.viewport().installEventFilter(self)
-        QShortcut(QKeySequence(Qt.Key_Space), self.tree, activated=self.quick_look)
-        QShortcut(QKeySequence(Qt.Key_Delete), self.tree, activated=self._toggle_current)
-        self.stack.addWidget(self.tree)
-        split.addWidget(self.stack)
+        QShortcut(QKeySequence(Qt.Key_Space), self.tree, activated=self.quick_look, context=Qt.WidgetShortcut)
+        QShortcut(QKeySequence(Qt.Key_Delete), self.tree, activated=self._toggle_current, context=Qt.WidgetShortcut)
 
-        cmp_card, cmp = U.card(margins=(16, 14, 16, 14), spacing=10)
-        cmp_top = QHBoxLayout()
-        cmp_top.addWidget(U.label(tr("Сравнение"), "h2"))
-        cmp_top.addStretch()
-        self.cmp_info = U.label("", "muted")
-        cmp_top.addWidget(self.cmp_info)
-        cmp.addLayout(cmp_top)
-        self.cmp_hint = U.label(tr("Выбери группу или файл в списке — здесь появятся все копии рядом. "
-                                   "Двойной щелчок по превью или пробел — быстрый просмотр."), "muted", wrap=True)
-        cmp.addWidget(self.cmp_hint)
-        self.cmp_scroll = QScrollArea(widgetResizable=True)
-        self.cmp_scroll.setFrameShape(QFrame.NoFrame)
-        self.cmp_body = QWidget()
-        self.cmp_grid = QGridLayout(self.cmp_body)
-        self.cmp_grid.setContentsMargins(0, 0, 0, 0)
-        self.cmp_grid.setSpacing(12)
-        self.cmp_grid.setAlignment(Qt.AlignTop | Qt.AlignLeft)
-        self.cmp_scroll.setWidget(self.cmp_body)
-        cmp.addWidget(self.cmp_scroll, 1)
-        cmp_card.setMinimumWidth(270)
-        split.addWidget(cmp_card)
-        split.setStretchFactor(0, 3)
-        split.setStretchFactor(1, 2)
-        split.setSizes([700, 520])
-        self.split = split
-        root.addWidget(split, 1)
+    # ---------- вид списка
 
-        bottom = QHBoxLayout()
-        bottom.setSpacing(10)
-        bottom.addWidget(U.label(tr("В каждой группе оставлять")))
-        self.rule = QComboBox()
-        for key, name in dupcore.KEEP_RULES.items():
-            self.rule.addItem(tr(name), key)
-        self.rule.setCurrentIndex(max(0, self.rule.findData(self.cfg.get("keep_rule", "oldest"))))
-        self._rule_index = self.rule.currentIndex()
-        self.rule.currentIndexChanged.connect(self._rule_changed)
-        bottom.addWidget(self.rule)
-        unmark = QPushButton(tr("Снять все отметки"))
-        unmark.clicked.connect(self.unmark_all)
-        bottom.addWidget(unmark)
-        self.btn_errors = QPushButton()
-        self.btn_errors.clicked.connect(self.show_errors)
-        self.btn_errors.hide()
-        bottom.addWidget(self.btn_errors)
-        bottom.addStretch()
-        root.addLayout(bottom)
+    def _set_view(self, view, save=False):
+        self.view = view
+        self.view_btns[view].setChecked(True)
+        self.split.setSizes([400, 820] if view == "big" else [720, 500])
+        self._show_list()
+        QTimer.singleShot(0, self._maybe_relayout)
+        if save:
+            self.cfg["dup_view"] = view
+            self.settings_changed.emit()
 
-        # Итог и кнопка удаления — своей строкой в самом низу: при узком окне длинный итог не обрезается,
-        # а главная кнопка там, где её ищут, — справа внизу.
-        totals = QHBoxLayout()
-        totals.setSpacing(10)
-        self.summary = U.label("", "strong")
-        totals.addWidget(self.summary, 1)
-        self.btn_delete = QPushButton(tr("Удалить в Корзину"), objectName="danger")
-        self.btn_delete.clicked.connect(self.delete_marked)
-        totals.addWidget(self.btn_delete)
-        root.addLayout(totals)
-        self._kinds_changed()
+    def _show_list(self):
+        found = bool(self.groups)
+        self.stack.setCurrentIndex(0 if not found else 2 if self.view == "big" else 1)
+        self.side.setVisible(found)
+        self.found_tools.setVisible(found)
+
+    def _big_changed(self, index, _prev):
+        """Выбрали группу в крупном виде — та же выбирается и в строках: сравнение и отметки у них общие."""
+        if self._updating or not index.isValid() or index.row() >= len(self.groups):
+            return
+        group = self.groups[index.row()]
+        if group is not self.current_group:
+            self.tree.setCurrentItem(self.items[group[0].path])
+
+    def _sync_big(self):
+        row = next((i for i, g in enumerate(self.groups) if g is self.current_group), -1)
+        if row >= 0 and self.big.currentIndex().row() != row:
+            self.big.setCurrentIndex(self.model.index(row))
 
     def eventFilter(self, obj, ev):
         """Над флажком «Удалить» в строке файла — курсор-«пальчик»."""
@@ -478,26 +708,30 @@ class DupsPage(QWidget):
             obj.setCursor(Qt.PointingHandCursor if over_box else Qt.ArrowCursor)
         return super().eventFilter(obj, ev)
 
-    def set_load_text(self):
-        self.load_text.setText(tr("Нагрузка на компьютер: {name}",
-                                  name=tr(LOAD_NAMES[self.cfg.get("load", "gentle")])))
-
     # ---------- типы файлов
 
     def kinds(self):
         return {k for k, b in self.chips.items() if b.isChecked()}
 
+    def _show_hint(self):
+        self.hint.setVisible(bool(self.hint.text()))
+
     def _kinds_changed(self, *_):
         kinds = self.kinds()
         if "other" in kinds:
-            self.hint.setText(tr("Осторожно с «остальными файлами»: в папках программ и игр одинаковые файлы нужны "
-                                 "на своих местах. Удаляй только то, что узнаёшь. Системные файлы Windows "
-                                 "программа пропускает сама."))
+            self.hint.setText(tr("«Остальные файлы»: программам и играм нужны и одинаковые. Удаляй только то, что узнаёшь."))
         elif not kinds:
             self.hint.setText(tr("Отметь хотя бы один тип файлов."))
         else:
             self.hint.setText("")
-        self.hint.setVisible(bool(self.hint.text()))
+        if not self.kinds_popup.isVisible():         # пока список открыт, страница под ним не прыгает
+            self._show_hint()
+        names = [tr(name) for key, (name, _e) in dupcore.KINDS.items() if key in kinds]
+        text = tr("Все типы") if len(names) == len(dupcore.KINDS) else tr("Что искать") if not names else \
+            tr("{a} и {b}", a=names[0], b=names[1].lower()) if len(names) == 2 else names[0] if len(names) == 1 else \
+            tr("Типов: {n}", n=len(names))
+        self.kinds_btn.setText(text)
+        self.kinds_btn.updateGeometry()
         self.cfg["kinds"] = sorted(kinds)
         self.settings_changed.emit()
 
@@ -506,8 +740,30 @@ class DupsPage(QWidget):
     def choose(self):
         d = QFileDialog.getExistingDirectory(self, tr("Где искать дубликаты"), self.folder.text() or "")
         if d:
-            self.folder.setText(os.path.normpath(d))
+            self.set_folder(os.path.normpath(d))
             self.btn_scan.setFocus()           # поиск — по кнопке «Начать поиск», не сам
+
+    def choose_files(self):
+        """Выбрать файл (или несколько) и искать в папке только его копии."""
+        paths = U.pick_files(self, tr("Копии какого файла искать"), self.folder.text())
+        if paths:
+            self.use_only(paths)
+
+    def use_only(self, paths):
+        self.only = paths or None
+        self.only_row.setVisible(bool(paths))
+        if not paths:
+            return
+        self.pages.setCurrentIndex(1)
+        n = len(paths)
+        self.only_note.setText(tr("Ищу копии: {what}", what=os.path.basename(paths[0]) if n == 1 else
+                                  f"{num(n)} {plural(n, 'файл|файла|файлов', 'file|files')}"))
+        self.only_note.setToolTip("\n".join(paths[:30]))
+        for k in {dupcore.kind_of(p) for p in paths}:
+            self.chips[k].setChecked(True)
+        if not os.path.isdir(self.folder.text().strip().strip('"')):
+            self.set_folder(os.path.dirname(paths[0]))      # где искать — папка файла, пока не выбрали другую
+        self.btn_scan.setFocus()
 
     def use_drop(self, paths):
         """Перетащенное: папка — в поле; файлы — их папка, и отмечается их тип (фото, видео…)."""
@@ -522,7 +778,7 @@ class DupsPage(QWidget):
                 folder = os.path.dirname(files[0])
         for k in {dupcore.kind_of(p) for p in files}:
             self.chips[k].setChecked(True)
-        self.folder.setText(os.path.normpath(folder))
+        self.set_folder(os.path.normpath(folder))
         self.btn_scan.setFocus()                  # поиск — по кнопке «Начать поиск», не сам
         if len(dirs) > 1:
             self.step_text.setText(tr("Перетащено несколько папок — подставлена первая: {name}",
@@ -534,7 +790,7 @@ class DupsPage(QWidget):
             return
         root = self.folder.text().strip().strip('"')
         if not root or not os.path.isdir(root):
-            U.warn(self, tr("Такой папки нет. Нажми «Выбрать…» и укажи папку."))
+            U.warn(self, tr("Такой папки нет. Нажми «Папка…» и укажи папку."))
             return
         kinds = self.kinds()
         if not kinds:
@@ -548,7 +804,7 @@ class DupsPage(QWidget):
         self.automark, self.touched = True, False
         self.scan_root = os.path.abspath(root)
         self.refresh()
-        self.stack.setCurrentIndex(0)
+        self.pages.setCurrentIndex(1)
         self.empty.setText(tr("Ищу… Найденные копии появятся здесь сразу, не дожидаясь конца поиска."))
         self.cancel = threading.Event()
         self.clock = StepClock()
@@ -561,10 +817,11 @@ class DupsPage(QWidget):
         self.ticker.start()
         self._tick()
         load = self.cfg.get("load", "gentle")
-        log.info("Поиск: %s · типы %s · нагрузка %s", root, ",".join(sorted(kinds)), load)
-        threading.Thread(target=self._worker, args=(root, self.cancel, kinds, load), daemon=True).start()
+        log.info("Поиск: %s · типы %s · нагрузка %s%s", root, ",".join(sorted(kinds)), load,
+                 f" · копии выбранных: {len(self.only)}" if self.only else "")
+        threading.Thread(target=self._worker, args=(root, self.cancel, kinds, load, self.only), daemon=True).start()
 
-    def _worker(self, root, cancel, kinds, load):
+    def _worker(self, root, cancel, kinds, load, only=None):
         def progress(step, title, done, total, unit):
             now = time.monotonic()
             if now - self._last_push > 0.15 or (total and done >= total) or done == 0:
@@ -572,7 +829,7 @@ class DupsPage(QWidget):
                 self.bridge.progress.emit(step, title, done, total, unit)
         try:
             self.bridge.done.emit(dupcore.find_duplicates(root, progress, cancel, kinds, load,
-                                                          on_group=self.bridge.group.emit))
+                                                          on_group=self.bridge.group.emit, only=only))
         except Exception as e:                   # чтобы окно не зависло в «ищу» навсегда
             log.exception("Поиск упал")
             self.bridge.failed.emit(str(e))
@@ -619,6 +876,7 @@ class DupsPage(QWidget):
 
     def _failed(self, text):
         self._set_busy(False)
+        self.outcome = "fail"
         self.title_changed.emit(U.APP_TITLE)
         U.warn(self, tr("Поиск прервался из-за ошибки:\n{text}", text=text))
 
@@ -630,6 +888,7 @@ class DupsPage(QWidget):
         self.bar.setValue(0 if res.cancelled else 1000)
         self.elapsed.setText("")
         self.errors = res.errors
+        self.outcome = "" if res.cancelled else "warn" if res.errors else "ok"
         log.info("Поиск %s за %s: файлов %d (%s), групп %d, лишних копий %d, облачных пропущено %d, "
                  "не прочитано %d", "остановлен" if res.cancelled else "завершён", took, res.files_seen,
                  dupcore.human_size(res.bytes_seen), len(self.groups), sum(len(g) - 1 for g in self.groups),
@@ -646,12 +905,14 @@ class DupsPage(QWidget):
             self.status.setText(tr("Прошло {t}.", t=took))
             self.empty.setText(tr("Поиск остановлен раньше, чем нашлись копии."))
         elif not self.groups:
-            self.step_text.setText(tr("Готово за {t}. Копий нет.", t=took))
-            self.status.setText(seen)
+            self.step_text.setText(tr("Копий нет"))
+            self.status.setText(tr("Готово за {t}. ", t=took) + seen)
             self.empty.setText(tr("Точных копий не нашлось 🎉"))
         else:
-            self.step_text.setText(tr("Готово за {t}. Лишние копии отмечены — проверь и удали.", t=took))
-            self.status.setText(seen)
+            self.step_text.setText(tr("Лишних копий: {n}", n=num(sum(len(g) - 1 for g in self.groups))))
+            self.status.setText(tr("Готово за {t}. ", t=took) + seen)
+        if not res.cancelled and not self.only:
+            self._remember(sum(len(g) - 1 for g in self.groups))
         self.finished.emit(len(self.groups), self._marked_size())
         if self.errors:
             self.btn_errors.setText(tr("Не прочитались: {n}", n=num(len(self.errors))))
@@ -659,8 +920,13 @@ class DupsPage(QWidget):
 
     def _set_busy(self, busy):
         self.busy = busy
+        if busy:
+            self.outcome = ""
         self.btn_scan.setEnabled(not busy)
         self.btn_stop.setEnabled(busy)
+        self.btn_scan.setVisible(not busy)       # одна главная кнопка: «Начать» или «Остановить»
+        self.btn_stop.setVisible(busy)
+        self.bar.setVisible(busy)
         U.why(self.btn_scan, tr("Поиск уже идёт — дождись конца или нажми «Остановить».") if busy else "")
         U.why(self.btn_stop, "" if busy else tr("Сейчас ничего не идёт — останавливать нечего."))
         if busy:
@@ -690,7 +956,9 @@ class DupsPage(QWidget):
         self._updating = True
         try:
             heads = [self._make_head(start + i, g, add) for i, g in enumerate(new)]
+            self.model.beginInsertRows(QModelIndex(), start, start + len(new) - 1)
             self.groups.extend(new)
+            self.model.endInsertRows()
             self.marked |= add
             self.tree.addTopLevelItems(heads)
             top = QModelIndex()
@@ -699,7 +967,7 @@ class DupsPage(QWidget):
                 self.tree.setFirstColumnSpanned(start + i, top, True)
         finally:
             self._updating = False
-        self.stack.setCurrentIndex(1)
+        self._show_list()
         if self.tree.currentItem() is None:          # первая находка — сразу показать в сравнении
             self.tree.setCurrentItem(heads[0].child(0))
         self._update_summary()
@@ -792,6 +1060,9 @@ class DupsPage(QWidget):
 
     def refresh(self):
         self._updating = True
+        self.model.beginResetModel()
+        self.model.endResetModel()
+        self.row.small.clear()
         keep = self.current_path
         self.tree.setUpdatesEnabled(False)
         self.tree.blockSignals(True)
@@ -810,11 +1081,14 @@ class DupsPage(QWidget):
             self.tree.blockSignals(False)
             self.tree.setUpdatesEnabled(True)
             self._updating = False
-        self.stack.setCurrentIndex(1 if self.groups else 0)
+        self._show_list()
         if keep in self.items:
             self.tree.setCurrentItem(self.items[keep])
+        elif self.groups:                        # выбранное удалили — показать первую из оставшихся
+            self.tree.setCurrentItem(self.items[self.groups[0][0].path])
         else:
             self.show_group(None)
+        self._sync_big()
         self._update_summary()
 
     def _make_head(self, gi, g, extra_marked=()):
@@ -842,7 +1116,6 @@ class DupsPage(QWidget):
     def _paint_item(self, it, m, also_marked=False):
         on = m.path in self.marked or also_marked
         it.setCheckState(0, Qt.Checked if on else Qt.Unchecked)
-        it.setForeground(1, QColor(self.colors["danger"] if on else self.colors["keep"]))
         tint = QBrush(QColor(self.colors["row_del"])) if on else QBrush()
         for col in range(5):                     # отмеченная строка целиком подкрашена — видно издалека
             it.setBackground(col, tint)
@@ -860,6 +1133,7 @@ class DupsPage(QWidget):
         return sum(m.size for g in self.groups for m in g if m.path in self.marked)
 
     def _update_summary(self):
+        self.big.viewport().update()
         n = len(self.marked)
         size = self._marked_size()
         if n:
@@ -871,6 +1145,7 @@ class DupsPage(QWidget):
         self.btn_delete.setEnabled(n > 0)      # удалять можно и во время поиска — найденное уже проверено
         U.why(self.btn_delete, "" if n else tr("Отметь галочкой копии, которые удалить.") if self.groups else
               tr("Сначала нажми «Начать поиск» — пока удалять нечего."))
+        self.btn_delete.setVisible(bool(self.groups))
         if not self.groups:
             self.summary.setText("")
             return
@@ -907,7 +1182,7 @@ class DupsPage(QWidget):
         menu.addAction(tr("Открыть"), lambda: U.open_file(mf.path))
         menu.addAction(tr("Показать в папке"), lambda: U.reveal(mf.path))
         menu.addSeparator()
-        menu.addAction(tr("Оставить только этот, остальные удалить"), lambda: self.keep_only(mf))
+        menu.addAction(tr("Оставить этот, остальные отметить"), lambda: self.keep_only(mf))
         menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     # ---------- сравнение
@@ -933,22 +1208,37 @@ class DupsPage(QWidget):
                     c = FileCard(m, self.short_dir(m.path), self.colors)
                     c.clicked.connect(self._card_clicked)
                     c.toggle.connect(self.toggle_file)
+                    c.only.connect(self.keep_only)
                     c.preview.connect(lambda mf: self.quick_look(mf))
                     self.cards[m.path] = c
                     c.set_image(self.thumbs.get(m.path))
                 self._layout_cards()
+                self._sync_big()
         self.cmp_hint.setVisible(not group)
+        title = os.path.basename(group[0].path) if group else ""
+        self.cmp_title.ensurePolished()
+        self.cmp_title.setText(self.cmp_title.fontMetrics().elidedText(title, Qt.ElideMiddle, 320))
+        self.cmp_title.setToolTip(title)
         if not group:
             self.cmp_info.setText("")
         self._sync_cards()
 
+    def _fit_cards(self):
+        """Сколько карточек в ряд и какой ширины: в крупном виде они занимают всё место, но не больше 340."""
+        room = self.cmp_scroll.viewport().width()
+        cols = max(1, (room + CARD_GAP) // (CARD_W + CARD_GAP))
+        if self.view != "big":
+            return cols, CARD_W
+        cols = min(cols, max(1, len(self.cards)))
+        return cols, max(CARD_W, min(340, (room - CARD_GAP * (cols - 1)) // cols))
+
     def _layout_cards(self):
         while self.cmp_grid.count():
             self.cmp_grid.takeAt(0)
-        cols = max(1, (self.cmp_scroll.viewport().width() + 12) // (234 + 12))
+        self._cols = cols, width = self._fit_cards()
         for i, c in enumerate(self.cards.values()):
+            c.set_width(width)
             self.cmp_grid.addWidget(c, i // cols, i % cols)
-        self._cols = cols
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -956,8 +1246,7 @@ class DupsPage(QWidget):
 
     def _maybe_relayout(self):
         if self.cards:
-            cols = max(1, (self.cmp_scroll.viewport().width() + 12) // (234 + 12))
-            if cols != getattr(self, "_cols", 0):
+            if self._fit_cards() != getattr(self, "_cols", 0):
                 self._layout_cards()
 
     def _sync_cards(self):
@@ -978,6 +1267,8 @@ class DupsPage(QWidget):
         c = self.cards.get(path)
         if c is not None:
             c.set_image(img)
+        if self.view == "big" and self.stack.currentIndex() == 2:
+            self.big.viewport().update()
 
     def quick_look(self, mf=None):
         if mf is None:
@@ -1040,7 +1331,8 @@ class DupsPage(QWidget):
                        "файлы оттуда удалятся НАВСЕГДА, вернуть их будет нельзя.", drives=", ".join(no_bin))
         if problems:
             text += tr("\n\nПропущу:\n") + _problems_text(problems)
-        if not U.ask_yes_no(self, text, yes=tr("Удалить навсегда") if no_bin else tr("Удалить в Корзину")):
+        if not U.ask_yes_no(self, text, yes=tr("Удалить навсегда") if no_bin else tr("Удалить в Корзину"),
+                              danger=True):
             return
         # Пока было открыто окно подтверждения, файлы могли измениться — проверяем ещё раз прямо перед удалением.
         ok, problems = dupcore.check_before_delete(self.groups, self.marked)
@@ -1074,9 +1366,10 @@ class DupsPage(QWidget):
         msg = tr("В Корзину отправлено: {n} ({size}).", n=num(len(removed)), size=freed)
         if left:
             msg += tr("\n\nНе удалось удалить {n}:\n", n=len(left)) + "\n".join(left[:20])
+        self._remember(gone=len(removed), new=False)
         U.info(self, msg)
-        self.step_text.setText(tr("Отправлено в Корзину: {n} ({size}). Вернуть можно из Корзины.",
-                                  n=num(len(removed)), size=freed))
+        self.step_text.setText(tr("В Корзине: {n}", n=num(len(removed))))
+        self.status.setText(tr("Освободится {size}, когда очистишь Корзину. До этого всё можно вернуть.", size=freed))
 
 
 def _problems_text(problems):
