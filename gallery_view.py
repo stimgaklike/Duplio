@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QListView, QMenu, QProgressBar, QPus
 
 import dupcore
 import gallerycore
+import streamcore
 import ui_util as U
 from glyphs import GlyphButton, pixmap
 from i18n import num, plural, tr
@@ -274,6 +275,8 @@ class Gallery(QWidget):
         self.hush = QTimer(self, singleShot=True, interval=6000)     # итог удаления — на несколько секунд
         self.hush.timeout.connect(lambda: self._say(""))
         self.loans, self.can_lend = gallerycore.Loans(), False
+        self.can_film = False                            # умеет ли телефон слать видео с любого места
+        self.films = streamcore.Films(lambda msg: self.say(msg), self._film_whole)
         self.fetching = None                             # что сейчас едет «посмотреть»: снимки, слова, что сделать потом
         self.puller = QTimer(self, interval=150)
         self.puller.timeout.connect(self._pull)
@@ -406,6 +409,7 @@ class Gallery(QWidget):
         self.online, self.phone = on, phone if on else self.phone
         if not on:
             self._drop(tr("Связь с телефоном пропала."))
+            self.films.stop()
             self.watching, self.trashing, self.said = False, 0, ""
             self.asked.clear()
             self.pics.reset()
@@ -622,8 +626,28 @@ class Gallery(QWidget):
         self._say(why, True)
 
     def open_outside(self, s):
-        """В программе Windows, выбранной для таких файлов: видео — в проигрывателе."""
+        """В программе Windows, выбранной для таких файлов. Большое видео проигрыватель начинает сразу, не дожидаясь всего файла."""
+        if s.video and s.size > streamcore.SMALL and self.can_film and self.online and not self._path(s):
+            exe = streamcore.player(os.path.splitext(s.name)[1])
+            url = exe and self.films.url(s)
+            if url and U.play(exe, url):
+                log.info("Видео с телефона: играет потоком, %d МБ", s.size >> 20)
+                self._say(tr("Играет прямо с телефона"), True)
+                return
         self.fetch([s], tr("Открываю"), lambda paths: U.open_file(paths[0]))
+
+    def _film_whole(self, film):
+        """Из потока сервера: видео приехало целиком — дальше это обычный посмотренный файл."""
+        try:
+            os.utime(film.path, (film.shot.mtime / 1000, film.shot.mtime / 1000))
+        except OSError:
+            pass                                         # проигрыватель держит — дата не важна
+        self.loans.have[film.shot.id] = film.shot, film.path
+
+    def lend_refused(self, job, i):
+        self.loans.refused(job, i)
+        if self.films.now is not None:
+            self.films.now.refused(job)
 
     def copy(self, shots):
         self.fetch(shots, tr("Копирую"), self._copied)

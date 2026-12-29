@@ -568,6 +568,17 @@ def open_file(path):
         os.startfile(path)
 
 
+def play(exe, url):
+    """Проигрывателю — адрес вместо файла."""
+    try:
+        subprocess.Popen([exe, url], close_fds=True)
+        return True
+    except OSError as e:
+        from logs import log
+        log.warning("Проигрыватель не открылся: %s", e)
+        return False
+
+
 def reveal(path):
     subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
 

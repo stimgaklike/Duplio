@@ -117,7 +117,7 @@ def jpeg(i, side):
     return out.getvalue()
 
 
-lends, slow_, no_file, job_, gets_ = [True], [0.0], set(), [""], [0]
+lends, slow_, no_file, job_, gets_, films_ = [True], [0.0], set(), [""], [0], []
 quiet, answer, trashed = [False], ["done"], []
 
 
@@ -135,7 +135,7 @@ class FakePhone:
         self.f = self.sock.makefile("rb")
         while self.f.readline().strip():
             pass
-        self.say(about={"can": ["gallery", "trash", "getstop"] + ["lend"] * lends[0], "quiet": quiet[0]})
+        self.say(about={"can": ["gallery", "trash", "getstop", "film"] + ["lend"] * lends[0], "quiet": quiet[0]})
         threading.Thread(target=self.loop, daemon=True).start()
 
     def say(self, **m):
@@ -189,6 +189,13 @@ class FakePhone:
                     self.say(lend=m["job"], id=i)
                 else:
                     self.send("PUT", "/app/lend", lib[i][1], X_Job=m["job"], X_Id=i, X_Name="x", X_Mtime=1)
+        elif m["do"] == "film":
+            films_.append(m["from"])
+            data = lib[m["ids"][0]][1][m["from"]:]
+            try:
+                self.send("PUT", "/app/lend", data, X_Job=m["job"], X_Id=m["ids"][0], X_From=m["from"])
+            except OSError:
+                pass                                       # компьютер попросил другое место
         elif m["do"] == "getstop":
             gets_[0] += 1
         elif m["do"] == "get":
@@ -629,6 +636,58 @@ check(len(opened) == 2, f"привычный двойной щелчок — о�
 opened.clear()
 g.view.clearSelection()
 g.view.scrollToTop()
+
+# большое видео — проигрывателю по адресу, не дожидаясь всего файла
+import urllib.request  # noqa: E402
+import streamcore  # noqa: E402
+played = []
+ui_util.play = lambda exe, url: played.append((exe, url)) or True
+streamcore.player, player_was = lambda ext: "C:/player.exe", streamcore.player
+add(5000, 1, video=1, name="Большое видео.mp4")
+lib[5000][1] = rnd.randbytes(streamcore.SMALL + 5_000_000)
+lib[5000][0][3] = len(lib[5000][1])
+ph.send("POST", "/app/gallery", json.dumps({"access": 2, "add": [lib[5000][0]], "gone": []}))
+wait(lambda: 5000 in g.model.rows)
+bigv = next(s for s in g.model.items if s.id == 5000)
+lends_n = ph.said.count("lend")
+g.view.scrollToTop()
+pump(0.2)
+opened.clear()
+QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, rect(g.model.items.index(bigv)).center())
+check(wait(lambda: len(played) == 1) and not opened and ph.said.count("lend") == lends_n and g.fetching is None and played[0][1].startswith("http://127.0.0.1:"), f"большое видео — сразу проигрывателю, файл целиком не ждём: {played}")
+check("Играет" in g.said, f"и сказано: {g.said}")
+got_v = []
+
+
+def view(a, b):
+    q = urllib.request.Request(played[0][1], headers={"Range": f"bytes={a}-{b}"})
+    got_v.append(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(q, timeout=15).read())
+
+
+for a_, b_ in ((0, 999), (30_000_000, 30_000_999)):
+    t = threading.Thread(target=view, args=(a_, b_))
+    t.start()
+    wait(lambda: not t.is_alive())
+check(got_v == [lib[5000][1][:1000], lib[5000][1][30_000_000:30_001_000]], f"начало и середина — байт в байт, телефон слал с {films_[:4]}")
+check(wait(lambda: g.loans.ready(bigv)), "досмотрели — файл собрался целиком")
+with open(g.loans.ready(bigv), "rb") as f_:
+    check(f_.read() == lib[5000][1], "и он точно такой же")
+g.open_outside(bigv)
+check(len(played) == 1 and wait(lambda: len(opened) == 1), "второй раз — обычный файл")
+opened.clear()
+streamcore.player = lambda ext: ""
+add(5001, 1, video=1, name="Другое.mp4")
+lib[5001][1] = rnd.randbytes(streamcore.SMALL + 1000)
+lib[5001][0][3] = len(lib[5001][1])
+ph.send("POST", "/app/gallery", json.dumps({"access": 2, "add": [lib[5001][0]], "gone": [5000]}))
+wait(lambda: 5001 in g.model.rows)
+g.open_outside(next(s for s in g.model.items if s.id == 5001))
+check(wait(lambda: len(opened) == 1) and len(played) == 1, "проигрыватель по адресу не умеет — привозим файл, как раньше")
+streamcore.player = player_was
+del lib[5000], lib[5001]
+ph.send("POST", "/app/gallery", json.dumps({"access": 2, "add": [], "gone": [5001]}))
+wait(lambda: 5001 not in g.model.rows)
+g._say("")
 
 # альбомы
 place(("album", "WhatsApp Images"))

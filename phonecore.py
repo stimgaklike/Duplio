@@ -255,6 +255,7 @@ class Receiver:
         self.on_gallery = lambda phone, data: None              # список снимков телефона или перемены в нём
         self.on_thumbs = lambda phone, side, got: None         # картинки: номер → JPEG
         self.loans = None                # gallerycore.Loans: файлы «посмотреть» — открыть или вставить
+        self.films = None                # streamcore.Films: видео, которое смотрят, не дожидаясь всего файла
         self.on_log = lambda phone, text: None                 # журнал приложения с телефона
         self._forget()
 
@@ -730,6 +731,9 @@ def _handler(rc):
             if not re.fullmatch(r"\d{1,15}", size) or not re.fullmatch(r"\d{1,19}", i) or rc.loans is None:
                 self._reply(400)
                 return
+            if "X-From" in self.headers:
+                self._film(job, int(size))
+                return
             size, i, whole = int(size), int(i), False
             part = rc.loans.accept(job, i)
             if part is None:
@@ -754,6 +758,26 @@ def _handler(rc):
                 return
             finally:
                 rc.loans.end(job, i, part, whole)
+            self._reply(200, b"ok")
+
+        def _film(self, job, size):
+            """Видео потоком, с того места, которое просили: кусок за куском — на своё место в файле."""
+            at, film = self.headers.get("X-From", ""), rc.films and rc.films.now
+            if not re.fullmatch(r"\d{1,15}", at) or film is None or not film.accept(job, int(at), size):
+                self._reply(409)
+                return
+            at = int(at)
+            try:
+                while size:
+                    data = self._more(min(size, CHUNK))
+                    if not film.write(job, at, data):
+                        return                             # нужно другое место или никто не смотрит — телефон увидит обрыв
+                    at, size = at + len(data), size - len(data)
+                    rc._busy()
+            except OSError as e:
+                log.info("Видео с телефона: оборвалось (%s)", type(e).__name__)
+                film.lost(job)
+                return
             self._reply(200, b"ok")
 
         def do_PUT(self):

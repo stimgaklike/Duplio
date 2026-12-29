@@ -654,7 +654,8 @@ class PhonePage(QWidget):
         self.rc.live.on_trash = lambda _phone, what: self.gallery.bridge.trash.emit(what)
         self.gallery.enough = self.rc.enough
         self.gallery.quiet = lambda: bool((self.rc.live.about(self.gallery.phone) or {}).get("quiet"))
-        self.rc.loans, self.rc.live.on_lend = self.gallery.loans, self.gallery.loans.refused
+        self.rc.loans, self.rc.live.on_lend = self.gallery.loans, self.gallery.lend_refused
+        self.rc.films = self.gallery.films
         self.rc.on_gallery, self.rc.on_thumbs = self.gallery.on_gallery, self.gallery.on_thumbs
         self.gallery.changed.connect(self._show_places)
         self.stack.addWidget(self.gallery)
@@ -1139,6 +1140,7 @@ class PhonePage(QWidget):
             self.gallery.set_online(False)               # связь новая: список спросить заново
         self.gallery.can_trash = "trash" in ((self.rc.live.about(now) or {}).get("can") or ()) if now else False
         self.gallery.can_stop = "getstop" in ((self.rc.live.about(now) or {}).get("can") or ()) if now else False
+        self.gallery.can_film = "film" in ((self.rc.live.about(now) or {}).get("can") or ()) if now else False
         self.gallery.can_lend = "lend" in ((self.rc.live.about(now) or {}).get("can") or ()) if now else False
         self.gallery.set_online(bool(now), now)
         if first and now and not self.grid.count():

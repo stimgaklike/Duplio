@@ -556,6 +556,7 @@ class MainWindow(QMainWindow):
         convcore.clean_work()
         metacore.clean_work()
         dlcore.clean_work()                     # недокачанные куски
+        self.phone.gallery.films.close()        # иначе недокачанное видео занято нами же и не сотрётся
         from gallery_view import forget_copied
         forget_copied()
         settings.save(self.cfg)

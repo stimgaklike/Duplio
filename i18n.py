@@ -1011,6 +1011,7 @@ EN = {
     "Имена файлов": "File names",
     "Вид карточек": "Card view",
     "Новые с телефона": "New from phone",
+    "Играет прямо с телефона": "Playing straight from the phone",
     "Выделить все": "Select all",
     "Только видео": "Videos only",
     "Нет на компьютере": "Not on this PC",
