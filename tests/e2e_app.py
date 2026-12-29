@@ -390,8 +390,6 @@ for wd in w.findChildren(QLabel):
                          f"чернил ×{gain:.2f}")
 check(not bad_fonts, f"выделенный текст — настоящим жирным, без подмены шрифта: {bad_fonts[:4]}")
 
-tr_choose = "Папка"
-
 # Курсор и отклик: «пальчик» на всём нажимаемом; наведение и нажатие заметно меняют цвет.
 from PySide6.QtCore import QPoint  # noqa: E402
 from PySide6.QtWidgets import QComboBox, QPushButton, QTabBar  # noqa: E402
@@ -424,7 +422,10 @@ def lightness_gap(a, b):
 # Наведение в снимке элемента Qt не рисует (underMouse=True, а grab() — обычный цвет), поэтому его
 # заметность проверяем по цветам темы: наведённое отличается от обычного на ≥ 12 по яркости.
 weak = []
-for name, btn in (("обычная", next(b for b in w.findChildren(QPushButton) if b.text() == tr_choose)),
+from glyphs import GlyphButton  # noqa: E402
+mute = [(type(b.parent()).__name__, b.glyph) for b in w.findChildren(GlyphButton) if not b.text().strip() and b.glyph != "chevron" and not (b.toolTip() and b.accessibleName())]
+check(not mute, f"у каждой кнопки-значка есть подпись при наведении и имя для чтения с экрана: {mute}")
+for name, btn in (("обычная", w.dups.btn_folder),
                   ("главная", p.btn_scan), ("чип", w.meta.preset_btns["place"])):
     normal = face(btn)
     btn.setDown(True)

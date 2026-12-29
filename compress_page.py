@@ -1,6 +1,7 @@
 """Вкладка «Сжатие»: подготовка сжатых копий, список «было → стало», сравнение рядом, замена оригиналов."""
 
 import os
+import re
 import subprocess
 import threading
 import time
@@ -53,14 +54,19 @@ def score_text(v, digits=3):
     return s.replace(".", ",") if i18n.LANG == "ru" else s
 
 
+UNIT = re.compile(r"(?<=\d) (?=(?:Б|КБ|МБ|ГБ|ТБ|B|KB|MB|GB|TB|%|с|мин|ч|s|min|h)(?!\w))")
+
+
 class WrapLabel(QLabel):
     """Надпись с переносом, которая просит себе столько высоты, сколько нужно при её ширине.
 
     Обычная QLabel с переносом в окне без прокрутки получает высоту «на глаз» и обрезает последние строки.
+    Число от единицы («1,0 ГБ») при переносе не отрывается.
     """
 
     def __init__(self, text="", name=None):
-        super().__init__(text)
+        self.said = text
+        super().__init__(UNIT.sub("\u00a0", text))
         if name:
             self.setObjectName(name)
         self.setWordWrap(True)
@@ -69,8 +75,16 @@ class WrapLabel(QLabel):
         super().resizeEvent(e)
         self._fit()
 
+    def text(self):
+        """Как дали — без неразрывных пробелов и своих переносов."""
+        return self.said
+
+    def shown(self):
+        return UNIT.sub("\u00a0", self.said)
+
     def setText(self, text):
-        super().setText(text)
+        self.said = text
+        super().setText(self.shown())
         self._fit()
 
     def _fit(self):
@@ -472,10 +486,8 @@ class CompareDialog(QDialog):
         self.view.zoom_changed.connect(self._sync_zoom)
         lay.addWidget(self.view, 1)
         bottom = QHBoxLayout()
-        self.prev = QPushButton(tr("← Предыдущий"))
-        self.prev.clicked.connect(lambda: self.go(-1))
-        self.next = QPushButton(tr("Следующий →"))
-        self.next.clicked.connect(lambda: self.go(1))
+        self.prev = U.icon_button(page.colors, "left", tr("Предыдущий"), lambda: self.go(-1), tip=tr("Предыдущий") + " (←)")
+        self.next = U.icon_button(page.colors, "right", tr("Следующий"), lambda: self.go(1), tip=tr("Следующий") + " (→)")
         bottom.addWidget(self.prev)
         bottom.addWidget(self.next)
         bottom.addStretch()
@@ -618,11 +630,9 @@ class CompressPage(QWidget):
         top.addWidget(self.files_reset)
         self.btn_recent = start_page.recent_button(self)
         top.addWidget(self.btn_recent)
-        choose = GlyphButton(self.colors, "folder", tr("Папка"))
-        choose.clicked.connect(self.choose)
-        top.addWidget(choose)
-        self.btn_files = QPushButton(tr("Файлы"))
-        self.btn_files.clicked.connect(self.choose_files)
+        self.btn_folder = U.icon_button(self.colors, "folder", tr("Выбрать папку"), self.choose)
+        top.addWidget(self.btn_folder)
+        self.btn_files = U.icon_button(self.colors, "file", tr("Выбрать файлы"), self.choose_files)
         top.addWidget(self.btn_files)
         root.addLayout(top)
         self._build_options(top, root)
@@ -704,11 +714,9 @@ class CompressPage(QWidget):
         self.btn_errors.clicked.connect(self.show_errors)
         self.btn_errors.hide()
         top.addWidget(self.btn_errors)
-        self.btn_mark_all = QPushButton(tr("Отметить все"))
-        self.btn_mark_all.clicked.connect(lambda: self._mark_all(True))
+        self.btn_mark_all = U.icon_button(self.colors, "check", tr("Отметить все"), lambda: self._mark_all(True))
         top.addWidget(self.btn_mark_all)
-        self.btn_unmark = QPushButton(tr("Снять отметки"))
-        self.btn_unmark.clicked.connect(lambda: self._mark_all(False))
+        self.btn_unmark = U.icon_button(self.colors, "x", tr("Снять отметки"), lambda: self._mark_all(False))
         top.addWidget(self.btn_unmark)
         root.addLayout(top)
         self.bar = QProgressBar(textVisible=False, maximum=1000)
@@ -787,8 +795,7 @@ class CompressPage(QWidget):
         crow = QHBoxLayout(self.cmp_buttons)
         crow.setContentsMargins(0, 0, 0, 0)
         crow.setSpacing(8)
-        self.btn_big = QPushButton(tr("Сравнить крупно"))
-        self.btn_big.clicked.connect(self.compare_big)
+        self.btn_big = U.icon_button(self.colors, "zoom", tr("Сравнить крупно"), self.compare_big, tip=tr("Сравнить крупно  (пробел)"))
         crow.addWidget(self.btn_big)
         self.btn_open = QPushButton(tr("Открыть"))
         open_menu = QMenu(self.btn_open)

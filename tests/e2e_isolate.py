@@ -40,3 +40,7 @@ def start_problems(page):
         if w_.isVisible() and (w_.width() < w_.sizeHint().width() or w_.height() < w_.sizeHint().height()):
             bad.append(f"сжата «{w_.text()}»")
     return bad
+
+import clashcore  # noqa: E402
+
+clashcore.shell_move = lambda paths, folder, hwnd=None: False      # окно Windows о совпавших именах на экран владельца не выпускать

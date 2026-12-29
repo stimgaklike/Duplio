@@ -22,7 +22,6 @@ ITEMS_MAX = 200_000
 BATCH = 12                       # картинок в одной просьбе: первые видны сразу
 FLYING = 5                       # просьб одновременно
 WAIT = 15.0                      # столько секунд ждём картинку, потом просим снова
-BIG = 1600                       # сторона картинки для крупного просмотра
 WORK = os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), "Duplio", "clip")     # оригиналы, которые открыли или скопировали
 SMALL = 320
 
@@ -68,6 +67,8 @@ def merge(items, data):
 
 def by_day(items, cols, day_of):
     """Сетка по дням: каждый день — с новой строки. [(снимок или None — пустая клетка, заголовок дня или "")]."""
+    if day_of is None:                                   # без дней — все подряд
+        return [(s, "") for s in items]
     out, last = [], None
     for s in items:
         day = day_of(s.when)

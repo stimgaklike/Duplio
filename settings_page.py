@@ -301,8 +301,7 @@ class SettingsPage(QScrollArea):
 
     def _build_help(self, col):
         lay = self._card(col, "shield", tr("Если что-то сломалось"))
-        open_logs = QPushButton(tr("Открыть папку"))
-        open_logs.clicked.connect(self.open_logs_requested.emit)
+        open_logs = U.icon_button(self.colors, "folder", tr("Открыть папку"), self.open_logs_requested.emit)
         self._row(lay, tr("Журнал"), tr("Что программа делала и какие были ошибки. Никуда не отправляется, до 3\u00a0МБ"), open_logs)
         self.btn_stored = QPushButton(tr("Что программа хранит на компьютере"), objectName="link")
         self.btn_stored.clicked.connect(lambda: U.info(self, self.stored_text(), title=tr("Что хранится на компьютере")))

@@ -9,14 +9,15 @@ import re
 import threading
 import time
 
-from PySide6.QtCore import (QFileInfo, QMimeData, QObject, QPoint, QRect, QRectF, QSize, QStandardPaths, Qt, QTimer, QUrl,
+from PySide6.QtCore import (QEvent, QFileInfo, QItemSelection, QItemSelectionModel, QMimeData, QObject, QPoint, QRect, QRectF, QSize, QStandardPaths, Qt, QTimer, QUrl,
                             Signal)
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
+from PySide6.QtGui import QColor, QDrag, QFont, QMouseEvent, QFontMetrics, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
 from PySide6.QtNetwork import QAbstractSocket, QNetworkInterface
-from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFileIconProvider, QFrame, QHBoxLayout, QListWidget,
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QFileDialog, QFileIconProvider, QFrame, QHBoxLayout, QLabel, QListWidget, QProgressBar,
                                QListView, QListWidgetItem, QMenu, QPushButton, QSizePolicy, QStackedWidget, QStyle,
                                QStyledItemDelegate, QVBoxLayout, QWidget)
 
+import clashcore
 import dupcore
 import gallery_view
 import i18n
@@ -32,10 +33,14 @@ from logs import log
 from thumbs import Thumbs
 
 PATH_ROLE = Qt.UserRole
+TIP_W, SPEED_SEC = 300, 6           # подсказка о ходе: ширина; за сколько секунд считаем скорость
+NEAR = 10                     # сдвиг мыши меньше — это ещё щелчок, а не рамка
 TICK_MS = 400
 REST_MS = 60_000             # столько под именем телефона виден итог приёма, потом снова — есть ли связь
 NET_MS = 5000                # не сменился ли адрес компьютера в сети
-CELL_W, PIC_H, CELL_H = 176, 132, 172     # клетка: не уже, картинка, всего с подписью
+CELL_W, PIC_H = 176, 132     # клетка: не уже, картинка
+SIZES = {"small": .66, "medium": 1, "big": 1.6}      # карточки: во сколько раз от обычных
+NAME_H = 40                  # место для имени под картинкой
 GAP = 14
 DAY_H, SHOT_H, SHOT_GAP = 34, 138, 8      # в галерее: место для дня над первым рядом, картинка, промежуток
 SIDE_W = 256                 # левый столбец: телефон, альбомы, отправка
@@ -128,44 +133,154 @@ def grid_setup(view):
     view.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
     view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
     view.setSelectionMode(QAbstractItemView.ExtendedSelection)
+    view.setSelectionRectVisible(False)   # выделяется подряд, а не прямоугольником, — см. Sweep
 
 
 def grid_fit(view):
     """Клетки делят ширину поровну — справа не остаётся пустой полосы. """
     room = view.viewport().width() - 1
-    cols = max(1, room // CELL_W)
-    view.setGridSize(QSize(room // cols, CELL_H + GAP))
+    cols = max(1, room // int(CELL_W * view.scale))
+    view.setGridSize(QSize(room // cols, view.pic + NAME_H + GAP))
 
 
-class ShotsView(QListView):
+class Sweep:
+    """Ведёшь мышкой — выделяется всё подряд от места, где нажали, до курсора, как в телефоне. Обычная рамка берёт прямоугольник:
+    довёл её до одинокого снимка в последнем ряду — и выделенным оставался один первый столбик."""
+
+    picking = by_hand = False             # «Выбор»: щелчок отмечает, а не открывает; включён кнопкой, а не сам
+    last_open = (None, 0.0)
+    start = spot = done = None            # где нажали (от начала списка), последнее движение, что уже выделено
+    kept = None                           # с Ctrl — прежнее выделение остаётся
+
+    def _cell_at(self, x, y):
+        """Номер клетки под точкой; ниже последней — сколько их всего."""
+        first, n = self.visualRect(self.model().index(0, 0)), self.model().rowCount()
+        if not n or y < first.top():
+            return 0
+        wide = first.width() * max(1, (self.viewport().width() - 1) // max(1, first.width()))
+        at = self.indexAt(QPoint(max(first.left(), min(x, first.left() + wide - 1)), y))
+        return at.row() if at.isValid() else n
+
+    def _sweep(self):
+        y = self.verticalScrollBar().value()
+        a, b = sorted((self._cell_at(self.start.x(), self.start.y() - y), self._cell_at(self.spot.x(), self.spot.y())))
+        b = min(b, self.model().rowCount() - 1)
+        if (a, b) == self.done:
+            return
+        self.done, chosen = (a, b), QItemSelection(self.kept)
+        if a <= b:
+            chosen.merge(QItemSelection(self.model().index(a, 0), self.model().index(b, 0)), QItemSelectionModel.Select)
+        self.selectionModel().select(chosen, QItemSelectionModel.ClearAndSelect)
+
+    def _sweeping(self):
+        return self.start is not None and self.spot is not None and self.state() == QAbstractItemView.DragSelectingState
+
+    # ---------- «Выбор»
+
+    def start_picking(self):
+        self.by_hand = True
+        self.settle()
+        self.picked_mode.emit()
+
+    def leave(self):
+        """Выйти из «Выбора»: ничего не отмечено, щелчок снова открывает."""
+        self.by_hand = False
+        self.clearSelection()
+        self.settle()
+        self.picked_mode.emit()
+
+    def settle(self):
+        """Отметили хоть что-то (рамкой, с Ctrl, «Выделить все») — режим включается сам; сняли всё — сам уходит."""
+        self.picking = self.by_hand or self.selectionModel().hasSelection()
+
+    def selectionCommand(self, index, event=None):
+        if isinstance(event, QMouseEvent) and not event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier):
+            toggle = self.picking and event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton and index.isValid()
+            return QItemSelectionModel.Toggle if toggle else QItemSelectionModel.NoUpdate
+        return super().selectionCommand(index, event)
+
+    def mouseReleaseEvent(self, e):
+        """Щелчок без «Выбора» — открыть. Привычный двойной щелчок не открывает дважды."""
+        at, plain = self.indexAt(e.position().toPoint()), e.button() == Qt.LeftButton and e.modifiers() == Qt.NoModifier
+        near = self.start is not None and (e.position().toPoint() + QPoint(0, self.verticalScrollBar().value()) - self.start).manhattanLength() < NEAR
+        was, now = self.was_picking, time.monotonic()
+        super().mouseReleaseEvent(e)
+        if plain and near and not was and not self.picking and at.isValid():
+            if self.last_open[0] != at.row() or now - self.last_open[1] > 1:
+                self.last_open = at.row(), now
+                self.opened.emit(at)
+
+    def setSelection(self, rect, command):
+        if self._sweeping():
+            if self.done is not None or (self.spot + QPoint(0, self.verticalScrollBar().value()) - self.start).manhattanLength() >= NEAR:
+                self._sweep()
+        else:
+            super().setSelection(rect, command)
+
+    def mousePressEvent(self, e):
+        self.start, self.spot, self.done = e.position().toPoint() + QPoint(0, self.verticalScrollBar().value()), None, None
+        self.kept = QItemSelection(self.selectionModel().selection()) if self.picking or e.modifiers() & Qt.ControlModifier else QItemSelection()
+        self.was_picking = self.picking
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        self.spot = e.position().toPoint()
+        super().mouseMoveEvent(e)                        # отсюда Qt и зовёт setSelection
+
+    def wheelEvent(self, e):
+        super().wheelEvent(e)
+        if self._sweeping():                             # крутят колесо, не отпуская кнопку, — мышь стоит, а снимки едут
+            self._sweep()
+
+
+class ShotsView(Sweep, QListView):
     """Галерея телефона: файлы — на телефоне, тащить отсюда нечего. Ряды с днём сверху выше остальных."""
 
     fitted = Signal(int)                  # сколько клеток в ряду
+    opened = Signal(object)               # щёлкнули, чтобы открыть
+    picked_mode = Signal()                # «Выбор» включили или выключили
 
     def __init__(self):
         super().__init__()
         grid_setup(self)
         self.setUniformItemSizes(False)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)     # появись она потом — ширина и число клеток в ряду сменились бы
-        self.cols, self.cell, self.tall = 1, QSize(CELL_W, SHOT_H + SHOT_GAP), QSize(CELL_W, SHOT_H + SHOT_GAP + DAY_H)
+        self.scale, self.pic, self.names = 1, SHOT_H, False
+        self._fit()
+
+    def _fit(self):
+        room = self.viewport().width() - 1
+        self.cols = max(1, room // int(CELL_W * self.scale))
+        self.cell = QSize(room // self.cols, self.pic + SHOT_GAP + (NAME_H - 12 if self.names else 0))
+        self.tall = QSize(self.cell.width(), self.cell.height() + DAY_H)
+
+    def set_look(self, scale, names):
+        self.scale, self.pic, self.names = scale, int(SHOT_H * scale), names
+        self._fit()
 
     def resizeEvent(self, e):
-        room = self.viewport().width() - 1
-        self.cols = max(1, room // CELL_W)
-        self.cell = QSize(room // self.cols, SHOT_H + SHOT_GAP)
-        self.tall = QSize(self.cell.width(), self.cell.height() + DAY_H)
+        self._fit()
         super().resizeEvent(e)
         self.fitted.emit(self.cols)
 
 
-class FilesGrid(QListWidget):
+class FilesGrid(Sweep, QListWidget):
     """Принятое картинками. Файлы можно тащить мышкой наружу: в папку, письмо, чат. Всегда копия, не перенос."""
+
+    opened = Signal(object)
+    picked_mode = Signal()
 
     def __init__(self):
         super().__init__()
+        self.scale, self.pic = 1, PIC_H
         grid_setup(self)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)     # иначе Qt бережёт под неё место, и последний столбец уходит вниз
         self.setDragEnabled(True)
         self.setDragDropMode(QAbstractItemView.DragOnly)
+
+    def set_look(self, scale):
+        self.scale, self.pic = scale, int(PIC_H * scale)
+        grid_fit(self)
 
     def resizeEvent(self, e):
         grid_fit(self)
@@ -180,8 +295,19 @@ class FilesGrid(QListWidget):
     def supportedDropActions(self):
         return Qt.CopyAction
 
+    def settle(self):
+        super().settle()
+        self.setDragEnabled(not self.by_hand)            # включили «Выбор» — мышь отмечает; иначе тащит файлы наружу
+
     def startDrag(self, _actions):
-        super().startDrag(Qt.CopyAction)
+        if self.selectedItems():
+            super().startDrag(Qt.CopyAction)
+            return
+        it = self.itemAt(self.start - QPoint(0, self.verticalScrollBar().value()))      # тянут неотмеченный — его одного
+        if it:
+            drag = QDrag(self)
+            drag.setMimeData(self.mimeData([it]))
+            drag.exec(Qt.CopyAction)
 
 
 class Cell(QStyledItemDelegate):
@@ -212,10 +338,9 @@ class Cell(QStyledItemDelegate):
             self.kinds[ext] = self.icons.icon(QFileInfo(path))
         return self.kinds[ext]
 
-    @staticmethod
-    def box(rect, _index=None):
+    def box(self, rect, _index=None):
         """Где в клетке картинка."""
-        return QRect(rect.left() + 2, rect.top() + 2, rect.width() - GAP - 2, PIC_H)
+        return QRect(rect.left() + 2, rect.top() + 2, rect.width() - GAP - 2, self.page.grid.pic)
 
     def look(self, index):
         """Что рисовать: (картинка или None, значок или None, видео ли, длина видео, имя, стоит ли «уже здесь»)."""
@@ -290,10 +415,9 @@ class ShotCell(Cell):
     def sizeHint(self, _option, index):
         return self.page.view.tall if index.data(gallery_view.TALL_ROLE) else self.page.view.cell
 
-    @staticmethod
-    def box(rect, index=None):
+    def box(self, rect, index=None):
         top = DAY_H if index is not None and index.data(gallery_view.TALL_ROLE) else 0
-        return QRect(rect.left(), rect.top() + top, rect.width() - SHOT_GAP, SHOT_H)
+        return QRect(rect.left(), rect.top() + top, rect.width() - SHOT_GAP, self.page.view.pic)
 
     def paint(self, p, option, index):
         if index.data(gallery_view.SHOT_ROLE) is None:   # пустая клетка в конце дня
@@ -323,7 +447,7 @@ class ShotCell(Cell):
         s = index.data(gallery_view.SHOT_ROLE)
         img = self.page.image(s.id)
         icon = ("play" if s.video else "photo") if img is None and self.page.broken(s.id) else None
-        return img, icon, s.video, gallery_view.dur_text(s.dur) if s.dur else "", "", s.id in self.page.here
+        return img, icon, s.video, gallery_view.dur_text(s.dur) if s.dur else "", s.name if self.page.view.names else "", s.id in self.page.here
 
 
 class SideText(WrapLabel):
@@ -335,11 +459,70 @@ class SideText(WrapLabel):
         self.setFixedWidth(width)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
 
+    def shown(self):
+        """Не влезло в строку — делим по точке: «Принимаю 136 из 138» и ниже «1,0 ГБ»."""
+        text, room = super().shown(), self.contentsRect().width()
+        self.ensurePolished()
+        if " · " in text and self.fontMetrics().horizontalAdvance(text) > room:
+            text = text.replace(" · ", "\n")
+        return text
+
     def sizeHint(self):
         return QSize(self.width(), self.heightForWidth(self.width()))
 
 
+class Tip(QFrame):
+    """Подсказка у строки «Принимаю…»: полоска, скорость, сколько осталось. Живая: обычная подсказка Qt застывает и сама гаснет."""
+
+    def __init__(self, parent, colors):
+        super().__init__(parent, Qt.ToolTip | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.colors, self.seen = colors, []              # seen — (когда, сколько байт) за последние секунды
+        for flag in (Qt.WA_TranslucentBackground, Qt.WA_ShowWithoutActivating, Qt.WA_TransparentForMouseEvents):
+            self.setAttribute(flag)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(8)
+        top = QHBoxLayout()
+        self.head, self.speed, self.left = U.label("", "strong"), U.label("", "muted"), U.label("", "muted")
+        top.addWidget(self.head)
+        top.addStretch()
+        top.addWidget(self.speed)
+        lay.addLayout(top)
+        self.bar = QProgressBar(textVisible=False, maximum=1000)
+        lay.addWidget(self.bar)
+        lay.addWidget(self.left)
+        self.setMinimumWidth(TIP_W)
+
+    paintEvent = U.Popup.paintEvent                      # подложка та же, что у списков
+
+    def rate(self, size):
+        """Байт в секунду за последние SPEED_SEC секунд; ещё рано — 0."""
+        now = time.monotonic()
+        if self.seen and size < self.seen[-1][1]:        # файл пошёл заново
+            self.seen = []
+        self.seen = [x for x in self.seen if now - x[0] < SPEED_SEC] + [(now, size)]
+        took = now - self.seen[0][0]
+        return (size - self.seen[0][1]) / took if took > .7 else 0
+
+    def tell(self, done, total, size, plan):
+        """plan — сколько байт всего; 0 — телефон не сказал, прикидываем по принятым."""
+        rate = self.rate(size)
+        rest = max(0, plan - size) if plan else (total - done) * size / done if done else None
+        self.head.setText(tr("Принимаю {n} из {total}", n=num(min(done + 1, total)), total=num(total)))
+        self.speed.setText(tr("{speed}/с", speed=dupcore.human_size(int(rate))) if rate else "")
+        got = tr("{a} из {b}", a=dupcore.human_size(size), b=dupcore.human_size(max(plan, size))) if plan else dupcore.human_size(size)
+        self.left.setText(got + " · " + (tr("осталось ≈ {t}", t=dupcore.human_time(max(1, rest / rate))) if rate and rest is not None
+                                         else tr("считаю, сколько осталось…")))
+        self.bar.setValue(share(done, total, size, plan))
+
+
+def share(done, total, size, plan):
+    """Ход от 0 до 1000: по байтам, если телефон сказал, сколько их всего, иначе по файлам."""
+    return int(1000 * min(1, size / plan if plan else done / max(1, total)))
+
+
 class PhoneBridge(QObject):
+    settled = Signal(object)              # {новый файл: где он теперь} — ответили в окне Windows
     phone = Signal()
     folder = Signal(str)
     taken = Signal()
@@ -362,8 +545,11 @@ class PhonePage(QWidget):
         self.rc.phones = list(cfg.get("phones", []))
         self.rc.sort, self.rc.browser = bool(cfg.get("phone_sort")), bool(cfg.get("phone_browser"))
         self.rc.on_file = self._got
+        self.clashes, self.asking = [], False            # имя было занято: [(прежний файл, новый)]; окно Windows открыто
+        self.rc.on_clash = lambda old, new: self.clashes.append((old, new))
         self.bridge = PhoneBridge()
         self.bridge.phone.connect(self._phone_seen)
+        self.bridge.settled.connect(self._settled)
         self.rc.on_phone = self.bridge.phone.emit
         self.bridge.folder.connect(self._folder_from_phone)
         self.rc.on_folder = self.bridge.folder.emit
@@ -386,6 +572,7 @@ class PhonePage(QWidget):
         self.linking = False              # человек сам открыл QR-код: подключает ещё телефон
         self.problem = ""                 # почему приём не включился
         self._build()
+        self._apply_look()
         self.ticker = QTimer(self, interval=TICK_MS)
         self.ticker.timeout.connect(self._tick)
         self.net = QTimer(self, interval=NET_MS)
@@ -393,6 +580,7 @@ class PhonePage(QWidget):
         self.calm = QTimer(self, singleShot=True, interval=REST_MS)
         self.calm.timeout.connect(lambda: self.gallery.phone and self._rest(sure=True))
         self._show_state()
+        clashcore.restore(self.recent())
         if cfg.get("phone_on"):
             self.turn_on()
 
@@ -408,6 +596,7 @@ class PhonePage(QWidget):
         root.setContentsMargins(20, 20, 24, 16)
         root.setSpacing(24)
         self._build_more()
+        self._build_look()
         # слева — телефон, его альбомы и отправка; справа — снимки, принятое, QR-код или что делать дальше
         self.side = QWidget()
         self.side.setFixedWidth(SIDE_W)
@@ -426,6 +615,9 @@ class PhonePage(QWidget):
         words.addWidget(self.btn_phones, 0, Qt.AlignLeft)
         self.step_text = SideText("", "muted", SIDE_W - RING - 8)
         words.addWidget(self.step_text)
+        self.tip, self.over = Tip(self, self.colors), False
+        for x in (self.bar, self.step_text):
+            x.installEventFilter(self)
         words.addStretch()
         head.addLayout(words, 1)
         side.addLayout(head)
@@ -458,8 +650,9 @@ class PhonePage(QWidget):
                                "«Отправить» или выбери снимки в Галерее: «Поделиться» → Duplio."), "empty", wrap=True)
         self.idle.setAlignment(Qt.AlignCenter)
         self._page(self.idle)
-        self.gallery = gallery_view.Gallery(self.colors, self._tell, self.recent, ShotsView(), ShotCell, self._more_button())
+        self.gallery = gallery_view.Gallery(self.colors, self._tell, self.recent, ShotsView(), ShotCell, self._look_button(True), self._more_button())
         self.rc.live.on_trash = lambda _phone, what: self.gallery.bridge.trash.emit(what)
+        self.gallery.enough = self.rc.enough
         self.gallery.quiet = lambda: bool((self.rc.live.about(self.gallery.phone) or {}).get("quiet"))
         self.rc.loans, self.rc.live.on_lend = self.gallery.loans, self.gallery.loans.refused
         self.rc.on_gallery, self.rc.on_thumbs = self.gallery.on_gallery, self.gallery.on_thumbs
@@ -467,6 +660,44 @@ class PhonePage(QWidget):
         self.stack.addWidget(self.gallery)
         self._build_off()
         self._show_folder()
+
+    def _build_look(self):
+        """«Вид»: карточки в галерее и в принятом. Дни и имена — только для галереи: в принятом имена есть всегда."""
+        self.looks = U.Popup(self, self.colors)
+        self.sizes, group = {}, QButtonGroup(self)
+        for key, name in (("small", tr("Мелкие")), ("medium", tr("Средние")), ("big", tr("Крупные"))):
+            row = self.sizes[key] = U.PopupPick(name)
+            group.addButton(row)
+            row.setChecked(key == self.cfg["phone_size"])
+            row.clicked.connect(lambda _=False, k=key: self._look("phone_size", k))
+            self.looks.lay.addWidget(row)
+        self.look_line = QFrame(objectName="line")
+        self.look_line.setFixedHeight(1)
+        self.looks.lay.addWidget(self.look_line)
+        self.look_days, self.look_names = U.PopupRow(tr("По дням")), U.PopupRow(tr("Имена файлов"))
+        for row, key in ((self.look_days, "phone_days"), (self.look_names, "phone_names")):
+            row.setChecked(self.cfg[key])
+            row.clicked.connect(lambda on, k=key: self._look(k, on))
+            self.looks.lay.addWidget(row)
+
+    def _look_button(self, gallery=False):
+        def show():
+            for x in (self.look_line, self.look_days, self.look_names):
+                x.setVisible(gallery)
+            self.looks.toggle_at(b)
+        b = U.icon_button(self.colors, "grid", tr("Вид карточек"), show)
+        return b
+
+    def _look(self, key, value):
+        self._save(key, value)
+        self._apply_look()
+
+    def _apply_look(self):
+        k = SIZES[self.cfg["phone_size"]]
+        self.gallery.view.set_look(k, self.cfg["phone_names"])
+        self.gallery.set_look(self.cfg["phone_days"])
+        self.gallery.view.doItemsLayout()
+        self.grid.set_look(k)
 
     def _more_button(self):
         """«⋯» — справа сверху на каждой странице, список у них один."""
@@ -581,25 +812,29 @@ class PhonePage(QWidget):
         head.addWidget(self.count)
         self.chosen = U.label("", "muted")
         head.addWidget(self.chosen)
-        self.btn_none = U.clear_button(self.colors, lambda: self.grid.clearSelection())
+        self.btn_none = U.clear_button(self.colors, lambda: self.grid.leave())
         head.addWidget(self.btn_none)
+        self.grid = FilesGrid()
+        self.btn_pick = U.pick_button(self.colors, self.grid)
+        head.addWidget(self.btn_pick)
+        self.btn_all = U.icon_button(self.colors, "check", tr("Выделить все"), lambda: (self.grid.selectAll(), self.grid.setFocus()),
+                                     tip=tr("Выделить все") + " (Ctrl+A)")
+        head.addWidget(self.btn_all)
         head.addStretch()
         self.btn_do = GlyphButton(self.colors, "chevron", " ", right=True)
         self.btn_do.setToolTip(tr("Сжать, конвертировать, убрать метаданные"))
         self.btn_do.clicked.connect(lambda: U.drop(self.do_menu(), self.btn_do))
         head.addWidget(self.btn_do)
-        self.btn_clear = QPushButton(tr("Очистить"))
-        self.btn_clear.setToolTip(tr("Убрать всё из списка. Файлы останутся в папке."))
-        self.btn_clear.clicked.connect(self.clear_list)
+        self.btn_clear = U.icon_button(self.colors, "broom", tr("Очистить"), self.clear_list, tip=tr("Убрать всё из списка. Файлы останутся в папке."))
         head.addWidget(self.btn_clear)
         open_btn = GlyphButton(self.colors, "folder")
         open_btn.setToolTip(tr("Открыть папку"))
         open_btn.setAccessibleName(tr("Открыть папку"))
         open_btn.clicked.connect(self.open_folder)
         head.addWidget(open_btn)
+        head.addWidget(self._look_button())
         head.addWidget(self._more_button())
         bl.addLayout(head)
-        self.grid = FilesGrid()
         self.cell = Cell(self)
         self.grid.setItemDelegate(self.cell)
         self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -607,7 +842,8 @@ class PhonePage(QWidget):
         QShortcut(QKeySequence.Copy, self.grid, self.copy, context=Qt.WidgetShortcut)
         self.grid.itemSelectionChanged.connect(self._update_buttons)
         U.Deselect(self.grid)
-        self.grid.itemDoubleClicked.connect(lambda it: os.path.exists(it.data(PATH_ROLE)) and U.open_file(it.data(PATH_ROLE)))
+        self.grid.opened.connect(lambda i: os.path.exists(i.data(PATH_ROLE)) and U.open_file(i.data(PATH_ROLE)))
+        self.grid.picked_mode.connect(self._update_buttons)
         bl.addWidget(self.grid, 1)
         self.stack.addWidget(box)
 
@@ -902,6 +1138,7 @@ class PhonePage(QWidget):
         if now and phone == now:
             self.gallery.set_online(False)               # связь новая: список спросить заново
         self.gallery.can_trash = "trash" in ((self.rc.live.about(now) or {}).get("can") or ()) if now else False
+        self.gallery.can_stop = "getstop" in ((self.rc.live.about(now) or {}).get("can") or ()) if now else False
         self.gallery.can_lend = "lend" in ((self.rc.live.about(now) or {}).get("can") or ()) if now else False
         self.gallery.set_online(bool(now), now)
         if first and now and not self.grid.count():
@@ -972,6 +1209,52 @@ class PhonePage(QWidget):
         self.gallery.files_came()
         self._show()
 
+    def eventFilter(self, obj, ev):
+        if ev.type() in (QEvent.Enter, QEvent.Leave, QEvent.Hide):
+            self.over = ev.type() == QEvent.Enter
+            self._show_tip()
+        return False
+
+    def _show_tip(self):
+        """Подсказка видна, пока мышь на кольце или строке под именем и файлы идут."""
+        if not (self.over and self.busy):
+            self.tip.hide()
+            return
+        if not self.tip.isVisible():
+            self.tip.ensurePolished()
+            self.tip.adjustSize()
+            self.tip.move(U.under(self.step_text, self.tip.size()))
+            self.tip.show()
+
+    def _ask_clashes(self):
+        """Имена совпали, а файлы разные — спрашивает сама Windows. Окно спрятано или идёт приём — потом."""
+        if self.asking or not self.clashes or self.busy or not self.window().isVisible() or self.window().isMinimized():
+            return
+        pairs, self.clashes = self.clashes, []
+        self.asking, hwnd = True, int(self.window().winId())
+
+        def work():
+            try:
+                got = clashcore.resolve(pairs, tr("Новые с телефона"), hwnd)
+            except Exception:                            # файлы целы: либо на месте, либо вернёт restore
+                log.exception("Одинаковые имена: ошибка")
+                got = {}
+            self.bridge.settled.emit(got)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _settled(self, got):
+        self.asking = False
+        for n in range(self.grid.count() - 1, -1, -1):
+            it = self.grid.item(n)
+            now = got.get(it.data(PATH_ROLE))
+            if now == "":
+                self.grid.takeItem(n)
+            elif now:
+                it.setData(PATH_ROLE, now)
+                it.setText(os.path.basename(now))
+        self.gallery.files_came()
+        self._show()
+
     def _tick(self):
         done, total, size, going = self.rc.state()
         self._watch()
@@ -980,14 +1263,24 @@ class PhonePage(QWidget):
         if end:
             self._done(*end)
         elif going:
-            self.bar.setValue(int(1000 * done / max(1, total)))
+            plan = self.rc.plan()
+            part = share(done, total, size, plan)
+            self.tip.tell(done, total, size, plan)
+            self.bar.setValue(part)
             self.bar.look("go")
             self.step_text.setText(tr("Принимаю {n} из {total} · {size}", n=num(min(done + 1, total)), total=num(total),
                                       size=dupcore.human_size(size)))
-            self.title_changed.emit(tr("{app} — принимаю, {pct}%", app=U.APP_TITLE, pct=int(100 * done / max(1, total))))
+            self.title_changed.emit(tr("{app} — принимаю, {pct}%", app=U.APP_TITLE, pct=part // 10))
+        else:
+            self.tip.seen = []
+            self._ask_clashes()
+        self._show_tip()
 
     def _done(self, n, size, total):
         self.title_changed.emit(U.APP_TITLE)
+        if not total:                                    # отменили раньше, чем дошёл хоть один
+            self._rest(sure=True)
+            return
         log.info("С телефона: принято %d из %d, %s", n, total, dupcore.human_size(size))
         self.bar.setValue(int(1000 * n / max(1, total)))
         self.bar.look("done" if n >= total else "wait")
@@ -1034,7 +1327,10 @@ class PhonePage(QWidget):
         n, some = self.grid.count(), len(self.grid.selectedItems())
         self.count.setText(tr("Принято: {n} {files}", n=num(n), files=plural(n, "файл|файла|файлов", "file|files")))
         self.chosen.setText(tr("выбрано: {n}", n=num(some)) if some else "")
-        self.btn_none.setVisible(bool(some))
+        self.grid.settle()
+        self.btn_none.setVisible(self.grid.picking)
+        self.btn_pick.setVisible(bool(n) and not self.grid.picking)
+        self.btn_all.setVisible(some < n)
         self.btn_do.setText(tr("Что сделать с выбранными") if some else tr("Что сделать со всеми"))
         self.btn_do.updateGeometry()
 

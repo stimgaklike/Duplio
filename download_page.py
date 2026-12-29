@@ -265,9 +265,7 @@ class DownloadPage(QWidget):
         self.links.viewport().setAcceptDrops(False)
         self.links.textChanged.connect(self._update_buttons)
         top.addWidget(self.links, 1, Qt.AlignTop)
-        self.btn_paste = QPushButton(tr("Вставить"))
-        self.btn_paste.setToolTip(tr("Вставить ссылки из буфера обмена"))
-        self.btn_paste.clicked.connect(self.paste)
+        self.btn_paste = U.icon_button(self.colors, "paste", tr("Вставить ссылки из буфера обмена"), self.paste)
         top.addWidget(self.btn_paste, 0, Qt.AlignTop)
         self.btn_start = QPushButton(tr("Скачать"), objectName="accent")
         self.btn_start.clicked.connect(self.start)
@@ -304,10 +302,8 @@ class DownloadPage(QWidget):
         self.btn_all.setToolTip(tr("Сжать, конвертировать, убрать метаданные"))
         self.btn_all.clicked.connect(self._all_menu)
         head.addWidget(self.btn_all)
-        self.btn_clear = QPushButton(tr("Очистить список"))
-        self.btn_clear.setToolTip(tr("Убрать из списка всё, кроме того, что ещё скачивается. Файлы останутся в "
-                                     "папке."))
-        self.btn_clear.clicked.connect(self.clear_list)
+        self.btn_clear = U.icon_button(self.colors, "broom", tr("Очистить список"), self.clear_list, tip=tr(
+            "Убрать из списка всё, кроме того, что ещё скачивается. Файлы останутся в папке."))
         head.addWidget(self.btn_clear)
         self.btn_stop = QPushButton(tr("Остановить всё"))
         self.btn_stop.clicked.connect(self.stop)

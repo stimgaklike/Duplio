@@ -50,6 +50,9 @@ DEFAULTS = {
     "phone_token": "",           # код страницы установки в адресе
     "phones": [],                # подключённые телефоны: номер, имя, ключ; связаны, пока их не отключат
     "phone_sort": False,         # раскладывать принятое: «Фото», «Видео», «Документы»…
+    "phone_size": "medium",      # карточки снимков: small, medium, big
+    "phone_days": True,          # галерея по дням; нет — все снимки подряд
+    "phone_names": False,        # в галерее — имя под снимком
     "phone_browser": False,      # принимать и со страницы в браузере — без шифрования
     "convert_folder": "",
     "convert_preset": "groups",  # groups — «Подобрать для каждого», иначе ключ convcore.PRESETS
@@ -97,13 +100,15 @@ def sanitize(data):
     for key, ok in ALLOWED.items():
         if data.get(key) not in ok:
             data[key] = DEFAULTS[key]
+    if data.get("phone_size") not in ("small", "medium", "big"):
+        data["phone_size"] = DEFAULTS["phone_size"]
     kinds = data.get("kinds")
     if not isinstance(kinds, list) or not set(kinds) <= KINDS:
         data["kinds"] = list(DEFAULTS["kinds"])
     if not isinstance(data.get("convert_custom"), dict):
         data["convert_custom"] = {}
     for key in ("tray_hint_shown", "check_updates", "dl_agreed", "dl_allowed", "convert_beside", "phone_on",
-                "phone_sort", "phone_browser"):
+                "phone_sort", "phone_browser", "phone_days", "phone_names"):
         if not isinstance(data.get(key), bool):
             data[key] = DEFAULTS[key]
     ck = data.get("compress_kinds")

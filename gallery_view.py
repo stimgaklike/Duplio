@@ -8,9 +8,9 @@ import threading
 import time
 
 from PySide6.QtCore import QAbstractListModel, QItemSelection, QItemSelectionModel, QModelIndex, QMimeData, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import (QColor, QFont, QGuiApplication, QImage, QImageReader, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut, QStandardItem,
+from PySide6.QtGui import (QColor, QFont, QGuiApplication, QImage, QImageReader, QKeySequence, QPainter, QPainterPath, QShortcut, QStandardItem,
                            QStandardItemModel)
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QListView, QMenu, QProgressBar, QPushButton, QSizePolicy, QStackedWidget, QStyle,
+from PySide6.QtWidgets import (QHBoxLayout, QListView, QMenu, QProgressBar, QPushButton, QSizePolicy, QStackedWidget, QStyle,
                                QStyledItemDelegate, QVBoxLayout, QWidget)
 
 import dupcore
@@ -84,6 +84,7 @@ class ShotsModel(QAbstractListModel):
     def __init__(self):
         super().__init__()
         self.items, self.cells, self.rows, self.cols = [], [], {}, 1
+        self.by_days = True
         self.days, self.tall = {}, bytearray()           # строка → сколько снимков в этот день; 1 — ряд с днём сверху
 
     def rowCount(self, parent=QModelIndex()):
@@ -123,14 +124,14 @@ class ShotsModel(QAbstractListModel):
             if key not in days:
                 days[key] = day_text(ms)
             return days[key]
-        self.cells = gallerycore.by_day(items, cols, day)
+        self.cells = gallerycore.by_day(items, cols, day if self.by_days else None)
         self.rows = {s.id: n for n, (s, _d) in enumerate(self.cells) if s is not None}
         self.days, self.tall, last = {}, bytearray(len(self.cells) + cols), 0
         for n, (s, head) in enumerate(self.cells):
             if head:
                 self.days[n], last = 0, n
                 self.tall[n:n + cols] = b"\1" * cols
-            if s is not None:
+            if s is not None and self.days:
                 self.days[last] += 1
         self.endResetModel()
 
@@ -232,161 +233,6 @@ class PlaceRow(QStyledItemDelegate):
         p.restore()
 
 
-class BigView(QDialog):
-    """Снимок крупно: стрелки — соседние, пробел или Esc — закрыть. Сам файл при этом остаётся на телефоне."""
-
-    def __init__(self, box, row):
-        super().__init__(box.window())
-        self.box, self.row, self.img = box, row, None
-        self.setAttribute(Qt.WA_DeleteOnClose)
-        self.setWindowTitle(tr("Галерея телефона"))
-        self.resize(1100, 780)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 16, 20, 16)
-        lay.setSpacing(10)
-        top = QHBoxLayout()
-        self.title = U.label("", "h2")
-        top.addWidget(self.title)
-        top.addStretch()
-        self.about = U.label("", "muted")
-        top.addWidget(self.about)
-        lay.addLayout(top)
-        self.view = QLabel(objectName="thumb", alignment=Qt.AlignCenter)
-        self.view.setMinimumSize(400, 300)
-        self.view.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
-        self.view.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.view.customContextMenuRequested.connect(lambda pos: self.shot() and self.box.row_menu(
-            self.box.model.items.index(self.shot()), big=self).exec(self.view.mapToGlobal(pos)))
-        self.view.installEventFilter(self)
-        lay.addWidget(self.view, 1)
-        self.bar = QProgressBar(textVisible=False, maximum=1000)
-        self.bar.hide()
-        lay.addWidget(self.bar)
-        low = QHBoxLayout()
-        low.setSpacing(8)
-        for text, d in ((tr("← Новее"), -1), (tr("Старее →"), 1)):
-            b = QPushButton(text)
-            b.clicked.connect(lambda _=False, d=d: self.go(d))
-            low.addWidget(b)
-        self.note = U.label("", "muted")
-        low.addWidget(self.note)
-        low.addStretch()
-        self.btn_cancel = GlyphButton(box.colors, "x", tr("Отменить"))
-        self.btn_cancel.clicked.connect(box.cancel)
-        low.addWidget(self.btn_cancel)
-        self.btn_open = GlyphButton(box.colors, "play", " ")
-        self.btn_open.clicked.connect(lambda: self.shot() and self.box.open_outside(self.shot()))
-        low.addWidget(self.btn_open)
-        self.btn_copy = QPushButton(tr("Копировать"))
-        self.btn_copy.clicked.connect(lambda: self.shot() and self.box.copy([self.shot()]))
-        low.addWidget(self.btn_copy)
-        self.btn_trash = GlyphButton(box.colors, "trash", tr("Удалить"), name="dangerPlain")
-        self.btn_trash.clicked.connect(lambda: self.shot() and self.box.trash([self.shot()]))
-        low.addWidget(self.btn_trash)
-        self.btn = QPushButton(objectName="accent")
-        self.btn.clicked.connect(self.act)
-        low.addWidget(self.btn)
-        lay.addLayout(low)
-        for key, fn in ((Qt.Key_Left, lambda: self.go(-1)), (Qt.Key_Right, lambda: self.go(1)), (Qt.Key_Space, self.close),
-                        (Qt.Key_Delete, self.btn_trash.click), (QKeySequence.Copy, self.btn_copy.click)):
-            QShortcut(QKeySequence(key), self, activated=fn)
-        self.show_current()
-
-    def shot(self):
-        items = self.box.model.items
-        return items[min(self.row, len(items) - 1)] if items else None
-
-    def go(self, d):
-        self.row = max(0, min(len(self.box.model.items) - 1, self.row + d))
-        self.show_current()
-
-    def act(self):
-        s = self.shot()
-        if s is None:
-            return
-        if s.id in self.box.here:
-            U.reveal(self.box.here[s.id])
-        else:
-            self.box.take([s])
-            self.sync()
-
-    def eventFilter(self, obj, ev):
-        """Щелчок по кадру видео — открыть его в проигрывателе."""
-        if obj is self.view and ev.type() == ev.Type.MouseButtonPress and ev.button() == Qt.LeftButton:
-            s = self.shot()
-            if s and s.video and self.btn_open.isEnabled():
-                self.box.open_outside(s)
-        return False
-
-    def show_current(self):
-        s = self.shot()
-        if s is None:
-            self.close()
-            return
-        self.id = s.id
-        self.title.setText(self.title.fontMetrics().elidedText(s.name, Qt.ElideMiddle, 520))
-        self.about.setText(f"{day_text(s.when)}, {time.strftime('%H:%M', time.localtime(s.when / 1000))} · {dupcore.human_size(s.size)}")
-        self.img = self.box.image(s.id)                  # пока едет крупная — мелкая
-        self.box.ask_big(s.id)
-        self.sync()
-        self.draw()
-
-    def big(self, i, jpeg):
-        if i == getattr(self, "id", None) and jpeg:
-            img = QImage.fromData(jpeg)
-            if not img.isNull():
-                self.img = img
-                self.draw()
-
-    def sync(self):
-        s = self.shot()
-        if s is None:
-            return
-        if s.id != getattr(self, "id", s.id):            # этот снимок убрали — показываем тот, что встал на его место
-            self.show_current()
-            return
-        here, asked = s.id in self.box.here, s.id in self.box.asked
-        self.btn_trash.setEnabled(self.box.online and self.box.can_trash)
-        U.why(self.btn_trash, self.box.why_no_trash())
-        why, going = self.box.why_no_file([s]), self.box.fetching is not None
-        for b in (self.btn_copy, self.btn_open):
-            b.setEnabled(not why and not going)
-            b.setVisible(not going)
-            U.why(b, why)
-        self.btn_cancel.setVisible(going)
-        self.btn_open.glyph = "play" if s.video else "photo"
-        self.btn_open.setText(tr("Смотреть видео") if s.video else tr("Открыть в Windows"))
-        self.btn_open.setToolTip(tr("Откроется в программе, которая у тебя выбрана для таких файлов"))
-        self.view.setCursor(Qt.PointingHandCursor if s.video else Qt.ArrowCursor)
-        self.btn.setText(tr("Показать в папке") if here else tr("Забираю…") if asked else tr("Забрать на компьютер"))
-        self.btn.setEnabled(here or not asked and self.box.online)
-        U.why(self.btn, "" if self.btn.isEnabled() else tr("Уже едет — подожди.") if asked else tr("Телефон не на связи."))
-        self.note.setText(self.box.said)
-
-    def draw(self):
-        if self.img is None:
-            self.view.setPixmap(QPixmap())
-            self.view.setText(tr("Загружаю…"))
-            return
-        dpr = self.devicePixelRatioF()
-        pix = QPixmap.fromImage(self.img.scaled(self.view.size() * dpr, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        pix.setDevicePixelRatio(dpr)
-        if self.shot() and self.shot().video:            # кадр видео — с кнопкой посередине
-            p, mid = QPainter(pix), QRectF(0, 0, pix.width() / dpr, pix.height() / dpr).center()
-            p.setRenderHint(QPainter.Antialiasing)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(0, 0, 0, 150))
-            p.drawEllipse(mid, 42, 42)
-            p.drawPixmap(int(mid.x()) - 20, int(mid.y()) - 22, pixmap("play", "#ffffff", 44, dpr, 2))
-            p.end()
-        self.view.setPixmap(pix)
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        if self.img is not None:
-            self.draw()
-
-
 class Bridge(QObject):
     listed = Signal(object)              # (телефон, ответ)
     pics = Signal(int, object)           # сторона, картинки
@@ -399,7 +245,7 @@ class Gallery(QWidget):
 
     changed = Signal()                    # снимки, альбомы или картинки другие — столбцу слева
 
-    def __init__(self, colors, say, folders, view, cell, more):
+    def __init__(self, colors, say, folders, view, cell, look, more):
         super().__init__()
         self.all = []                     # все снимки телефона, свежие первыми; на экране — model.items
         self.album = None                                # None — все снимки, иначе — только этого альбома
@@ -409,7 +255,7 @@ class Gallery(QWidget):
         self.colors, self.say, self.folders = colors, say, folders
         self.online, self.watching, self.phone, self.access = False, False, "", 2
         self.here, self.asked, self.images, self.count_no = {}, set(), {}, 0
-        self.big = None
+        self.can_stop, self.enough = False, lambda: None      # умеет ли телефон остановиться; «больше не ждём» — приёму
         self.loaded = False
         self.lock = threading.Lock()
         self.pics = gallerycore.Pics(lambda ids: self.say({"do": "thumbs", "ids": ids, "side": gallerycore.SMALL}))
@@ -418,7 +264,7 @@ class Gallery(QWidget):
         self.bridge.pics.connect(self._arrived)
         self.bridge.homes.connect(self._homes)
         self.bridge.trash.connect(self._trash_said)
-        self._build(view, cell, more)
+        self._build(view, cell, look, more)
         self.asker = QTimer(self, singleShot=True, interval=40)
         self.asker.timeout.connect(self._ask)
         self.lost = QTimer(self, singleShot=True, interval=2000)
@@ -434,7 +280,7 @@ class Gallery(QWidget):
         self.filters["all"].setChecked(True)
         self._sync()
 
-    def _build(self, view, cell, more):
+    def _build(self, view, cell, look, more):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
@@ -444,21 +290,26 @@ class Gallery(QWidget):
         head.addWidget(self.title)
         self.note = U.label("", "muted")
         head.addWidget(self.note)
-        self.btn_none = U.clear_button(self.colors, lambda: self.view.clearSelection())
+        self.btn_none = U.clear_button(self.colors, lambda: view.leave())
         head.addWidget(self.btn_none)
+        self.btn_pick = U.pick_button(self.colors, view)
+        head.addWidget(self.btn_pick)
+        self.btn_all = U.icon_button(self.colors, "check", tr("Выделить все"), self.select_all, tip=tr("Выделить все") + " (Ctrl+A)")
+        head.addWidget(self.btn_all)
         self.btn_cancel = GlyphButton(self.colors, "x", tr("Отменить"))
-        self.btn_cancel.clicked.connect(self.cancel)
+        self.btn_cancel.clicked.connect(self.stop)
         self.btn_cancel.hide()
         head.addWidget(self.btn_cancel)
         head.addStretch()
         self.btn_filter, self.filters = U.choice(self, self.colors, [("all", tr("Все")), ("video", tr("Только видео")), (
             "new", tr("Нет на компьютере"))], lambda _k: self._refresh(), tr("Что показывать"))
         head.addWidget(self.btn_filter)
-        self.btn_trash = GlyphButton(self.colors, "trash", tr("Удалить"), name="dangerPlain")
-        self.btn_trash.clicked.connect(lambda: self.trash(self.selected()))
+        self.btn_look = look
+        head.addWidget(look)
+        self.btn_trash = U.icon_button(self.colors, "trash", tr("Удалить с телефона"), lambda: self.trash(self.selected()), "dangerPlain",
+                                       tr("Удалить с телефона") + " (Delete)")
         head.addWidget(self.btn_trash)
-        self.btn_take = QPushButton(tr("Забрать на ПК"), objectName="accent")
-        self.btn_take.clicked.connect(lambda: self.take(self.selected()))
+        self.btn_take = U.icon_button(self.colors, "down", tr("Забрать на ПК"), lambda: self.take(self.selected()), "accent")
         head.addWidget(self.btn_take)
         self.btn_more = more
         head.addWidget(more)
@@ -477,8 +328,9 @@ class Gallery(QWidget):
         self.stack.addWidget(view)
         view.setContextMenuPolicy(Qt.CustomContextMenu)
         view.customContextMenuRequested.connect(self._menu)
-        view.doubleClicked.connect(lambda i: i.data(SHOT_ROLE) and self.open(i.data(SHOT_ROLE)))
+        view.opened.connect(lambda i: i.data(SHOT_ROLE) and self.open_outside(i.data(SHOT_ROLE)))
         view.selectionModel().selectionChanged.connect(lambda *_: self._sync())
+        view.picked_mode.connect(self._sync)
         view.fitted.connect(lambda _c: self._refit())
         U.Deselect(view)
         QShortcut(QKeySequence.Copy, view, lambda: self.copy(self.selected()), context=Qt.WidgetShortcut)
@@ -504,6 +356,11 @@ class Gallery(QWidget):
 
     def _cols(self):
         return self.view.cols
+
+    def set_look(self, days):
+        """Вид сменили: по дням или подряд, размер карточек — у сетки. Выбранное и место в списке остаются."""
+        self.model.by_days, self.model.cols = days, 0    # 0 — разложить заново
+        self._refresh()
 
     def _refit(self):
         """Ширина другая — клеток в ряду другое число, дни разложить заново."""
@@ -589,9 +446,6 @@ class Gallery(QWidget):
 
     def _arrived(self, side, got):
         if side != gallerycore.SMALL:
-            for i, jpeg in got.items():
-                if self.big is not None:
-                    self.big.big(i, jpeg)
             return
         self.view.viewport().update()
         self.changed.emit()
@@ -632,19 +486,11 @@ class Gallery(QWidget):
         """Телефон ответил, но картинки нет."""
         return self.pics.get(i) == b""
 
-    def ask_big(self, i):
-        if self.online:
-            self.say({"do": "thumbs", "ids": [i], "side": gallerycore.BIG})
-
-    def open_big(self, row):
-        self.big = BigView(self, row)
-        self.big.destroyed.connect(lambda *_: setattr(self, "big", None))
-        self.big.show()
-
     # ---------- что уже на компьютере
 
     def files_came(self):
-        self.counter.start()
+        if not self.counter.isActive():                  # не с начала: файлы идут подряд, и счёт ждал бы последнего
+            self.counter.start()
 
     def _count_homes(self):
         """Диск читаем в своём потоке: папка бывает большой."""
@@ -670,7 +516,13 @@ class Gallery(QWidget):
     # ---------- выбранное
 
     def selected(self):
-        return [s for s in (i.data(SHOT_ROLE) for i in sorted(self.view.selectionModel().selectedIndexes(), key=QModelIndex.row)) if s]
+        rows = {n for r in self.view.selectionModel().selection() for n in range(r.top(), r.bottom() + 1)}
+        return [s for s in (self.model.cells[n][0] for n in sorted(rows)) if s]
+
+    def select_all(self):
+        """Всё, что показано: альбом, «Только видео» — только их."""
+        self.view.selectAll()
+        self.view.setFocus()
 
     def take(self, shots):
         """Забрать сами файлы: телефон пришлёт их обычной отправкой, уже лежащее — не повторит."""
@@ -678,8 +530,19 @@ class Gallery(QWidget):
         if want and self.say({"do": "get", "ids": want}):
             self.asked |= set(want)
             log.info("Галерея телефона: забираю %d", len(want))
-            self.view.selectionModel().clearSelection()
+            self.view.leave()
         self._sync()
+
+    def stop(self):
+        """«Отменить»: то, что едет «посмотреть», или «Забрать на ПК». Уже принятое остаётся."""
+        if self.fetching is not None:
+            self.cancel()
+        elif self.asked and self.can_stop and self.say({"do": "getstop"}):
+            log.info("Галерея телефона: забирать остановлено, не доехало %d", len(self.asked))
+            self.asked.clear()
+            self.enough()
+            self.files_came()                            # что успело доехать — отметить
+            self._say(tr("Остановлено"), True)
 
     # ---------- открыть и копировать: оригинал с телефона — во временную папку, в приём не попадает
 
@@ -739,10 +602,8 @@ class Gallery(QWidget):
             self._drop(tr("Телефон не ответил."))
             return
         part = min(999, int(1000 * got / max(1, total)))
-        for bar in (self.bar, self.big and self.big.bar):
-            if bar:
-                bar.setValue(part)
-                bar.show()
+        self.bar.setValue(part)
+        self.bar.show()
         self._say(tr("{what} · {pct} % из {size}", what=job["words"], pct=part // 10, size=dupcore.human_size(total)))
 
     def cancel(self):
@@ -757,9 +618,7 @@ class Gallery(QWidget):
         self.fetching = None
         self.puller.stop()
         self.loans.cancel()
-        for bar in (self.bar, self.big and self.big.bar):
-            if bar:
-                bar.hide()
+        self.bar.hide()
         self._say(why, True)
 
     def open_outside(self, s):
@@ -797,7 +656,7 @@ class Gallery(QWidget):
     def trash(self, shots):
         if not shots or self.why_no_trash():
             return
-        if not U.ask_yes_no(self.big or self, self.trash_text(shots), yes=tr("Убрать в корзину"), danger=True):
+        if not U.ask_yes_no(self, self.trash_text(shots), yes=tr("Убрать в корзину"), danger=True):
             return
         if self.say({"do": "trash", "ids": [s.id for s in shots]}):
             self.trashing = len(shots)
@@ -812,8 +671,10 @@ class Gallery(QWidget):
         self._sync()
 
     def _trash_said(self, what):
-        n = num(self.trashing)
-        text = {"asked": tr("Ответь на телефоне: убрать {n}?", n=n), "done": tr("В корзине телефона: {n}", n=n),
+        n, left = num(self.trashing), 0
+        if what.startswith("part:"):                     # Android часть не убрал, и причину скрыл — она в журнале телефона
+            what, left = "part", int(what[5:])
+        text = {"part": tr("В корзине телефона: {n}. Не поддались: {m}", n=num(max(0, self.trashing - left)), m=num(left)), "asked": tr("Ответь на телефоне: убрать {n}?", n=n), "done": tr("В корзине телефона: {n}", n=n),
                 "no": tr("На телефоне ответили «не убирать»"),
                 "never": tr("Телефон не может: нужен Android 11 и доступ к фото")}.get(what)
         if text and self.trashing:
@@ -827,27 +688,16 @@ class Gallery(QWidget):
         if s:
             self.row_menu(self.model.items.index(s)).exec(self.view.viewport().mapToGlobal(pos))
 
-    def open(self, s):
-        """Видео — сразу в проигрывателе, фото — крупно: листать быстрее, чем ждать каждый файл."""
-        if s.video:
-            self.open_outside(s)
-        else:
-            self.open_big(self.model.items.index(s))
-
-    def row_menu(self, row, big=None):
-        """big — меню открыли на крупном снимке: там он уже открыт, и речь только о нём."""
+    def row_menu(self, row):
         s, shots = self.model.items[row], self.selected()
-        if s not in shots or big:
+        if s not in shots:
             shots = [s]
-        menu = U.Menu(big or self, self.colors)
-        if not big:
-            menu.addAction(tr("Открыть"), lambda: self.open(s))
-        if not s.video and not self.why_no_file([s]):
-            menu.addAction(tr("Открыть в Windows"), lambda: self.open_outside(s))
-        act, why = menu.addAction(tr("Копировать"), lambda: self.copy(shots)), self.why_no_file(shots)
-        if why:
-            act.setText(tr("Копировать") + " — " + why[0].lower() + why[1:].rstrip("."))
-            act.setEnabled(False)
+        menu = U.Menu(self, self.colors)
+        for name, fn, need in ((tr("Открыть"), lambda: self.open_outside(s), [s]), (tr("Копировать"), lambda: self.copy(shots), shots)):
+            act, why = menu.addAction(name, fn), self.why_no_file(need)
+            if why:
+                act.setText(name + " — " + why[0].lower() + why[1:].rstrip("."))
+                act.setEnabled(False)
         if s.id in self.here:
             menu.addAction(tr("Показать в папке"), lambda: U.reveal(self.here[s.id]))
         if self.online and any(x.id not in self.here for x in shots):
@@ -879,12 +729,20 @@ class Gallery(QWidget):
                           tr("забираю: {n}", n=num(len(self.asked))) if self.asked else
                           tr("{all} · видны не все", all=total) if self.access == 1 else
                           total if self._filter() != "all" else "")      # сколько всего — уже в столбце слева
-        self.btn_none.setVisible(bool(shots) and self.fetching is None)
-        self.btn_cancel.setVisible(self.fetching is not None)
+        self.view.settle()
+        self.btn_none.setVisible(self.view.picking and self.fetching is None)
+        self.btn_pick.setVisible(bool(n) and not self.view.picking)
+        going = self.fetching is not None or bool(self.asked)
+        self.btn_all.setVisible(bool(n) and len(shots) < n and not going)
+        self.btn_cancel.setVisible(going)
+        old = self.fetching is None and going and not self.can_stop
+        self.btn_cancel.setEnabled(not old)
+        U.why(self.btn_cancel, tr("Обнови Duplio на телефоне — прежний так не умеет.") if old else "")
         self.btn_filter.setVisible(bool(self.all))
+        self.btn_look.setVisible(bool(self.all))
         for b in (self.btn_take, self.btn_trash):
             b.setVisible(bool(self.all))
-        pick = tr("Выбери снимки: щелчок — один, с Ctrl — несколько.")
+        pick = tr("Нажми «Выбор» и отметь снимки щелчком.")
         self.btn_take.setEnabled(bool(fresh) and self.online)
         U.why(self.btn_take, "" if self.btn_take.isEnabled() else tr("Телефон не на связи.") if not self.online else
               tr("Это уже на компьютере.") if shots else pick)
@@ -892,12 +750,10 @@ class Gallery(QWidget):
         U.why(self.btn_trash, self.why_no_trash() or ("" if shots else pick))
         self.name = name
         self._fit_title()
-        if self.big is not None:
-            self.big.sync()
 
     def _fit_title(self):
         """Названию альбома — сколько осталось от остального; длинное — с многоточием."""
-        row = [self.note, self.btn_none, self.btn_cancel, self.btn_filter, self.btn_trash, self.btn_take, self.btn_more]
+        row = [self.note, self.btn_none, self.btn_pick, self.btn_all, self.btn_cancel, self.btn_filter, self.btn_look, self.btn_trash, self.btn_take, self.btn_more]
         room = self.width() - sum(x.sizeHint().width() + 8 for x in row if not x.isHidden()) - 16
         self.title.setText(self.title.fontMetrics().elidedText(self.name, Qt.ElideRight, max(60, min(320, room))))
         self.title.setToolTip(self.name)

@@ -225,6 +225,7 @@ check(wait(lambda: not d.busy), "телефон пропал — приём па
 names = [f"IMG_{i:03}.jpg" for i in range(30)]
 t = phone(names, "one")
 check(wait(lambda: d.grid.count() == 30 and not d.busy), "30 файлов в списке")
+check(not d.clashes and not d.asking, "имена разные — Windows не спрашивает")
 t.join()
 check(sorted(os.listdir(to)) == names, "и в папке, без лишнего")
 check(d.step_text.text().startswith("Принято: 30"), d.step_text.text())
@@ -232,6 +233,13 @@ long_text, d_text = d.step_text.text(), d.step_text
 d_text.setText("Принимаю 12 из 30 · очень длинная строка на две строчки")
 pump()
 two = d_text.height()
+one_ = d_text.fontMetrics().height()
+for text_, lines_ in (("Принимаю 136 из 138 · 1,0 ГБ", ["Принимаю 136 из 138", "1,0\u00a0ГБ"]), ("Принято: 3 · 5 МБ", ["Принято: 3 · 5\u00a0МБ"])):
+    d_text.setText(text_)
+    pump(0.1)
+    check(phone_page.QLabel.text(d_text).split("\n") == lines_ and d_text.text() == text_ and abs(d_text.height() - one_ * len(lines_)) <= 4,
+          f"под именем — строк {len(lines_)}, единица не оторвана: {phone_page.QLabel.text(d_text)!r}, высота {d_text.height()} при строке {one_}")
+    d.side.grab().save(os.path.join(shots, f"phone_7_side_{len(lines_)}.png"))
 d_text.setText(long_text)
 pump()
 check(d_text.height() < two, f"под короткой надписью нет дыры от длинной ({two} → {d_text.height()})")
@@ -241,6 +249,43 @@ check(d.stack.currentIndex() == 1 and d.count.text() == "Принято: 30 фа
 check(not notes, "окно на виду — уведомления нет")
 check(not problems(), f"раскладка со списком {problems()}")
 shot("phone_3_list.png")
+# имя занято другим файлом — спрашивает Windows (здесь за неё отвечает тест)
+import clashcore  # noqa: E402
+answers_ = []
+
+
+def windows(paths, folder, hwnd):
+    """Первый — «Заменить», второй — «Пропустить»."""
+    answers_.append([os.path.basename(p) for p in paths] + [bool(hwnd)])
+    os.replace(paths[0], os.path.join(folder, os.path.basename(paths[0])))
+    return True
+
+
+asked_was, clashcore.shell_move = clashcore.shell_move, windows
+binned_, clashcore.resolve.__defaults__ = [], (None, None, lambda p: (binned_.extend(p), [os.remove(x) for x in p], (p, []))[2])
+w.hide()
+t = threading.Thread(target=lambda: [put(n, b"another " + n.encode(), "clash", 3) for n in names[:3]])
+t.start()
+wait(lambda: len(d.clashes) == 3 and not d.busy)
+pump(0.6)
+check(not answers_ and os.path.exists(os.path.join(to, "IMG_000 (2).jpg")), "окно спрятано — не спрашиваем, новый лежит рядом")
+three_ = os.path.join(to, "IMG_002 (2).jpg")
+with open(os.path.join(to, "IMG_002.jpg"), "rb") as a_, open(three_, "wb") as b_:
+    b_.write(a_.read())                                    # третий — такой же байт в байт
+w.show()
+d.ticker.start()
+check(wait(lambda: answers_ and not d.asking), "открыл Duplio — спросили")
+check(answers_ == [["IMG_000.jpg", "IMG_001.jpg", True]], f"одним окном, о двух: третий такой же, о нём не спросили {answers_}")
+with open(os.path.join(to, "IMG_000.jpg"), "rb") as f_:
+    check(f_.read() == b"another IMG_000.jpg", "«Заменить» — теперь там новый")
+check([os.path.basename(x) for x in binned_] == ["IMG_001.jpg"] and sorted(os.listdir(to)) == names, "«Пропустить» — прежний на месте, новый в Корзине, лишнего в папке нет")
+check(d.grid.count() == 31 and all(os.path.exists(d.grid.item(i).data(phone_page.PATH_ROLE)) for i in range(d.grid.count())), f"и в списке нет пропавших: {d.grid.count()}")
+clashcore.shell_move = asked_was
+notes.clear()
+for i_ in range(d.grid.count()):
+    if d.grid.item(i_).text() == "IMG_000.jpg":
+        d.grid.takeItem(i_)
+        break
 pic = QImage(400, 300, QImage.Format_RGB32)
 pic.fill(QColor("#d02020"))
 pic.save(os.path.join(root, "red.jpg"))
@@ -280,13 +325,13 @@ check(d.cell.picture(os.path.join(to, "текст.txt")) is None and not d.cell.
 def grid_problems():
     """Клетки одинаковые, ряд занимает всю ширину, вбок не прокручивается, подпись помещается."""
     bad, wide = [], d.grid.viewport().width()
-    rects = [d.grid.visualItemRect(d.grid.item(i)) for i in range(min(d.grid.count(), 12))]
+    rects = [d.grid.visualItemRect(d.grid.item(i)) for i in range(min(d.grid.count(), 24))]
     row = [r for r in rects if r.top() == rects[0].top()]
     if len({(r.width(), r.height()) for r in rects}) != 1:
         bad.append("клетки разные")
-    if row[-1].right() >= wide or len(rects) > len(row) and wide - row[-1].right() > phone_page.CELL_W / 2:
+    if row[-1].right() >= wide or len(rects) > len(row) and wide - row[-1].right() > phone_page.CELL_W * d.grid.scale / 2:
         bad.append(f"ряд {row[-1].right()} из {wide}")
-    if rects[0].width() < phone_page.CELL_W:
+    if rects[0].width() < int(phone_page.CELL_W * d.grid.scale):
         bad.append(f"клетка уже положенного: {rects[0].width()}")
     if d.cell.box(rects[0]).bottom() + 28 > rects[0].bottom():
         bad.append("подпись не помещается")
@@ -306,7 +351,7 @@ def name_ink():
 check(name_ink()[0] == w.colors["bg"] and name_ink()[1] > 120, f"фон сетки — цвет окна, имена читаются ({name_ink()})")
 check(not grid_problems(), f"сетка ровная: {grid_problems()}")
 shot("phone_5_thumbs.png")
-QTest.mouseClick(d.grid.viewport(), phone_page.Qt.LeftButton, phone_page.Qt.NoModifier, cell("красная.jpg")[1].center())
+QTest.mouseClick(d.grid.viewport(), phone_page.Qt.LeftButton, phone_page.Qt.ControlModifier, cell("красная.jpg")[1].center())
 QTest.mouseClick(d.grid.viewport(), phone_page.Qt.LeftButton, phone_page.Qt.ControlModifier, cell("текст.txt")[1].center())
 check(d.chosen.text() == "выбрано: 2" and d.btn_do.text() == "Что сделать с выбранными", f"щёлкнул — выбрано: {d.chosen.text()}")
 frame = spot("красная.jpg", 0, -(phone_page.PIC_H // 2))
@@ -317,6 +362,29 @@ shot("phone_5_chosen.png")
 urls = {os.path.normpath(u.toLocalFile()) for u in d.grid.mimeData(d.grid.selectedItems()).urls()}
 check(urls == {os.path.join(to, "красная.jpg"), os.path.join(to, "текст.txt")}, "мышкой наружу уходят сами файлы")
 check(d.grid.supportedDropActions() == phone_page.Qt.CopyAction, "только копия: перетаскивание не уносит файл")
+d.grid.clearSelection()
+d.sizes["small"].click()
+pump(0.2)
+check(d.grid.visualItemRect(d.grid.item(0)).height() < phone_page.PIC_H + phone_page.NAME_H + phone_page.GAP and not grid_problems(), f"мелкие карточки — и в принятом {grid_problems()}")
+d.sizes["medium"].click()
+pump(0.2)
+check(d.btn_all.isVisible(), "«Выделить все» есть и в принятом")
+d.btn_all.click()
+check(len(d.grid.selectedItems()) == d.grid.count() and not d.btn_all.isVisible(), "нажал — выделено всё принятое")
+d.grid.clearSelection()
+d.grid.scrollToBottom()
+pump(0.2)
+last_ = d.grid.visualItemRect(d.grid.item(d.grid.count() - 1))
+from_, to_ = phone_page.QPoint(last_.center().x(), last_.bottom() + 6), d.grid.visualItemRect(d.grid.item(d.grid.count() - 8)).center()
+if d.grid.indexAt(from_).isValid() or from_.y() >= d.grid.viewport().height():
+    from_ = phone_page.QPoint(d.grid.viewport().width() - 4, last_.center().y())
+QTest.mousePress(d.grid.viewport(), phone_page.Qt.LeftButton, phone_page.Qt.NoModifier, from_)
+for k_ in range(1, 6):
+    QTest.mouseMove(d.grid.viewport(), from_ + (to_ - from_) * k_ / 5)
+QTest.mouseRelease(d.grid.viewport(), phone_page.Qt.LeftButton, phone_page.Qt.NoModifier, to_)
+check([d.grid.row(x) for x in d.grid.selectedItems()] and sorted(d.grid.row(x) for x in d.grid.selectedItems()) == list(range(d.grid.count() - 8, d.grid.count())),
+      f"рамкой в принятом — всё подряд: {sorted(d.grid.row(x) for x in d.grid.selectedItems())} из {d.grid.count()}")
+d.grid.scrollToTop()
 d.grid.clearSelection()
 for it in d.grid.findItems("IMG_", phone_page.Qt.MatchStartsWith):
     it.setSelected(True)

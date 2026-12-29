@@ -367,9 +367,12 @@ class Deselect(QObject):
         if kind not in self.MINE:                        # при закрытии окна списка уже может не быть — чужих событий не трогаем
             return False
         view = self.view
-        if kind == QEvent.KeyPress and ev.key() == Qt.Key_Escape and self._chosen():
-            view.clearSelection()
+        picking = getattr(view, "picking", None)         # None — список без режима «Выбор»
+        if kind == QEvent.KeyPress and ev.key() == Qt.Key_Escape and (picking or self._chosen()):
+            view.clearSelection() if picking is None else view.leave()
             return True
+        if picking is not None:                          # там щелчком отмечают и снимают сам список; мимо — ничего не теряем
+            return False
         if obj is not view.viewport():
             return False
         if kind == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton and ev.modifiers() == Qt.NoModifier:
@@ -494,6 +497,21 @@ def choice(parent, colors, options, on_pick, tip=""):
         row.clicked.connect(popup.hide)
     button.popup = popup
     return button, rows
+
+
+def icon_button(colors, glyph, text, slot, name=None, tip=""):
+    """Кнопка-значок: слова — в подсказке и для чтения с экрана."""
+    from glyphs import GlyphButton
+    b = GlyphButton(colors, glyph, name=name)
+    b.setToolTip(tip or text)
+    b.setAccessibleName(text)
+    b.clicked.connect(lambda: slot())
+    return b
+
+
+def pick_button(colors, view):
+    """«Выбор»: щелчок отмечает, а не открывает. Уйти — «×» или Esc."""
+    return icon_button(colors, "pick", tr("Выбор"), view.start_picking, tip=tr("Выбор: отмечай щелчком или проведи мышкой"))
 
 
 def clear_button(colors, slot):

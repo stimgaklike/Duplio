@@ -117,7 +117,7 @@ def jpeg(i, side):
     return out.getvalue()
 
 
-lends, slow_, no_file, job_ = [True], [0.0], set(), [""]
+lends, slow_, no_file, job_, gets_ = [True], [0.0], set(), [""], [0]
 quiet, answer, trashed = [False], ["done"], []
 
 
@@ -135,7 +135,7 @@ class FakePhone:
         self.f = self.sock.makefile("rb")
         while self.f.readline().strip():
             pass
-        self.say(about={"can": ["gallery", "trash"] + ["lend"] * lends[0], "quiet": quiet[0]})
+        self.say(about={"can": ["gallery", "trash", "getstop"] + ["lend"] * lends[0], "quiet": quiet[0]})
         threading.Thread(target=self.loop, daemon=True).start()
 
     def say(self, **m):
@@ -189,10 +189,16 @@ class FakePhone:
                     self.say(lend=m["job"], id=i)
                 else:
                     self.send("PUT", "/app/lend", lib[i][1], X_Job=m["job"], X_Id=i, X_Name="x", X_Mtime=1)
+        elif m["do"] == "getstop":
+            gets_[0] += 1
         elif m["do"] == "get":
+            mine = gets_[0]
             for i in m["ids"]:
+                time.sleep(slow_[0])
+                if mine != gets_[0]:
+                    return
                 r, data = lib[i]
-                self.send("PUT", "/app", data, X_Name=r[5], X_Batch="g", X_Total=len(m["ids"]), X_Mtime=r[4])
+                self.send("PUT", "/app", data, X_Name=r[5], X_Batch=f"g{id(m)}", X_Total=len(m["ids"]), X_Mtime=r[4], X_Bytes=sum(len(lib[x][1]) for x in m["ids"]))
 
     def close(self):
         self.sock.shutdown(socket.SHUT_RDWR)
@@ -328,28 +334,49 @@ g.view.selectionModel().clearSelection()
 # забрать
 check(not g.btn_take.isEnabled() and g.btn_take.property(ui_util.WHY), "ничего не выбрано — «Забрать» объясняет почему")
 for row in (0, 2):
-    QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.ControlModifier if row else Qt.NoModifier, rect(row).center())
+    QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.ControlModifier, rect(row).center())
 want = [s.id for s in g.selected()]
 check(len(want) == 2 and g.note.text().startswith("выбрано: 2 · "), f"щёлкнул два: {g.note.text()}")
 shot("gallery_2_chosen.png")
 check(g.btn_none.isVisible(), "выбрано — рядом «×», чтобы снять")
 g.btn_none.click()
 check(not g.selected() and not g.btn_none.isVisible(), "«×» — выделения нет")
-QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, rect(0).center())
-check(len(g.selected()) == 1, "щёлкнул — выбран")
-QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, rect(0).center())
-check(not g.selected(), "щёлкнул ещё раз — снят")
-QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, rect(0).center())
-QTest.keyClick(g.view, Qt.Key_Escape)
-check(not g.selected(), "Esc — снят")
-QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, rect(0).center())
+# «Выбор»: щелчок отмечает, остальные остаются
+def tap(p, mod=Qt.NoModifier):
+    QTest.mouseClick(g.view.viewport(), Qt.LeftButton, mod, p)
+
+
+opened.clear()
+g.btn_pick.click()
+check(g.view.picking and g.btn_none.isVisible() and not g.btn_pick.isVisible(), "включил «Выбор» — рядом «×», чтобы выйти")
+for row in (0, 2, 3):
+    tap(rect(row).center())
+check([s.id for s in g.selected()] == [g.model.items[k].id for k in (0, 2, 3)] and not opened, "в «Выборе» щелчки отмечают, прежние остаются")
+tap(rect(2).center())
+check([s.id for s in g.selected()] == [g.model.items[k].id for k in (0, 3)], "щёлкнул ещё раз — снят только он")
 gap_ = next(n for n, (s, _d) in enumerate(g.model.cells) if s is None)
 g.view.scrollTo(g.model.index(gap_))
-QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, g.view.visualRect(g.model.index(gap_)).center())
-check(not g.selected(), "щелчок по пустому месту — снят")
+tap(g.view.visualRect(g.model.index(gap_)).center())
+check(len(g.selected()) == 2, "промах мимо снимка выбранное не сбрасывает")
+g.view.scrollToTop()
+tap(rect(0).center())
+tap(rect(3).center())
+check(not g.selected() and g.view.picking, "сняли всё, а «Выбор» включён руками — остаётся")
+w.activateWindow()
+g.view.setFocus()
+QTest.keyClick(g.view, Qt.Key_Escape)
+check(not g.view.picking and g.btn_pick.isVisible(), "Esc — вышел из «Выбора»")
+tap(rect(0).center(), Qt.ControlModifier)
+tap(rect(3).center())
+check(len(g.selected()) == 2 and not opened, "отметил с Ctrl — дальше можно просто щёлкать")
+tap(rect(0).center())
+tap(rect(3).center())
+check(not g.view.picking and not opened, "снял последний — «Выбор» ушёл сам, и ничего не открылось")
+QTest.mouseClick(g.view.viewport(), Qt.RightButton, Qt.NoModifier, rect(1).center())
+check(not g.selected(), "правая кнопка сама не отмечает")
 g.view.scrollToTop()
 for row in (0, 2):
-    QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.ControlModifier if row else Qt.NoModifier, rect(row).center())
+    QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.ControlModifier, rect(row).center())
 check([s.id for s in g.selected()] == want, "а с Ctrl — снова два")
 d.more_btns[0].isVisible()
 d.btn_more.click()
@@ -369,33 +396,239 @@ check(ph.said.count("get") == n, "что уже здесь, второй раз 
 place("files")
 check(wait(lambda: d.grid.count() == 2 and d.grid.isVisible()), "в «Принятом» — эти два файла")
 check(wait(lambda: ph.said[-1] == "rest"), "ушёл из галереи — телефон больше не шлёт")
+pump(0.1)
 check(places()[-1] == "Принятое 2" and not problems(), f"и слева счёт: {places()[-1]} {problems()}")
 place("all")
 check(wait(lambda: "rest" in ph.said and "list" in ph.said[ph.said.index("rest"):]), "вернулся — список свежий")
 
-# крупно
-pump(0.4)
-spot = rect(7).center()
-QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, spot)      # двойной щелчок — это и первый тоже
-QTest.mouseDClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, spot)
-check(wait(lambda: g.big is not None and g.big.img is not None and g.big.img.width() + g.big.img.height() > 2000), "двойной щелчок — снимок крупно, в хорошем размере")
-s7 = g.model.items[7]
-check(g.big.shot() is s7 and like(g.big.img.pixelColor(20, 20), color(s7.id)), "и это тот самый снимок")
+# рамка мышью: всё подряд до курсора, а не прямоугольник
+from PySide6.QtCore import QEvent, QPointF  # noqa: E402
+from PySide6.QtGui import QKeySequence, QMouseEvent, QWheelEvent  # noqa: E402
+LAST = {}
+
+
+def move(view, p):
+    """Движение с нажатой кнопкой."""
+    p = QPointF(p)
+    LAST[view] = p
+    qapp.sendEvent(view.viewport(), QMouseEvent(QEvent.MouseMove, p, view.viewport().mapToGlobal(p), Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+
+
+def sweep(view, a, b, mod=Qt.NoModifier):
+    QTest.mousePress(view.viewport(), Qt.LeftButton, mod, a)
+    for k in range(1, 9):
+        move(view, a + (b - a) * k / 8)
+
+
+def drop(view):
+    QTest.mouseRelease(view.viewport(), Qt.LeftButton, Qt.NoModifier, LAST[view].toPoint())
+
+
+one_ = [s for s in g.all][:8] + [next(s for s in g.all if day_name(s.when) != day_name(g.all[0].when) and day_name(s.when) != day_name(g.all[8].when))]
+older_ = [s for s in g.all if day_name(s.when) == day_name(one_[-1].when)][0]
+few_ = [s for s in g.all if s.when > older_.when] + [older_]           # последний день — из одного снимка
+g._shown = lambda: few_                                   # телефон может прислать список посреди проверки
+g._refresh(top=True)
+g.view.scrollToBottom()
+pump(0.3)
+n_ = len(g.model.items)
+low_ = [k for k in range(n_) if rect(k).top() >= 0]
+top_ = next(k for k in low_ if rect(k).left() == rect(low_[0]).left())
+check(sum(bool(day) for _s, day in g.model.cells[g.model.rows[g.model.items[n_ - 1].id]:]) == 1 and rect(n_ - 1).left() == rect(top_).left(), "внизу — день из одного снимка")
+sweep(g.view, rect(top_).center(), rect(n_ - 1).center())
+got_ = [s.id for s in g.selected()]
+check(got_ == [s.id for s in g.model.items[top_:]], f"рамка до одинокого снимка — выделено всё подряд ({len(got_)} из {n_ - top_}), а не первый столбик")
+shot("gallery_15_sweep.png")
+drop(g.view)
+check([s.id for s in g.selected()] == got_, "отпустил — выделение на месте")
+g.view.leave()
+back_ = next(k for k in low_ if k > top_ and rect(k).top() > rect(top_).top())
+QTest.mousePress(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, rect(top_).center())
+for k in (n_ - 1, back_):
+    move(g.view, rect(k).center())
+check([s.id for s in g.selected()] == [s.id for s in g.model.items[top_:back_ + 1]], f"повёл назад — лишнее снялось {len(g.selected())} из {back_ + 1 - top_}")
+drop(g.view)
+pads_ = [k for k, (s, _d) in enumerate(g.model.cells) if s is None and g.view.visualRect(g.model.index(k)).top() > 0]
+g.view.leave()
+sweep(g.view, rect(top_).center(), rect(top_ + 1).center())
+move(g.view, g.view.visualRect(g.model.index(pads_[-1])).center())
+upto_ = sum(top_ <= k and g.model.rows[s.id] < pads_[-1] for k, s in enumerate(g.model.items))
+check(len(g.selected()) == upto_ > 2, f"мышь над пустым местом в конце дня — выделено всё до него {len(g.selected())} из {upto_}")
+drop(g.view)
+g.view.leave()
+sweep(g.view, rect(n_ - 1).center(), rect(top_).center())
+check(len(g.selected()) == n_ - top_, "снизу вверх — так же")
+drop(g.view)
+g.view.clearSelection()
+g.view.scrollToTop()
 pump(0.2)
-g.big.grab().save(os.path.join(shots, "gallery_3_big.png"))
-QTest.keyClick(g.big, Qt.Key_Right)
-check(g.big.shot() is g.model.items[8], "стрелка — следующий")
-g.big.btn.click()
-i8 = g.big.shot().id
-check(wait(lambda: i8 in g.here and g.big.btn.text() == "Показать в папке"), "«Забрать» прямо отсюда")
-g.big.btn.click()
-check(shown == [g.here[i8]], "а потом «Показать в папке»")
-g.big.btn_open.click()
-check(opened == [g.here[i8]] and g.big.btn_open.text() == "Открыть в Windows", "«Открыть в Windows» — сам файл")
+QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.ControlModifier, rect(0).center())
+sweep(g.view, rect(3).center(), rect(4).center(), Qt.ControlModifier)
+drop(g.view)
+check([s.id for s in g.selected()] == [g.model.items[k].id for k in (0, 3, 4)], "с Ctrl — прежнее остаётся")
+g.view.clearSelection()
+sweep(g.view, rect(0).center(), rect(1).center())
+drop(g.view)
+sweep(g.view, rect(3).center(), rect(4).center())
+drop(g.view)
+check([s.id for s in g.selected()] == [g.model.items[k].id for k in (0, 1, 3, 4)], "вторая рамка в «Выборе» добавляет, а не начинает заново")
+g.view.leave()
 opened.clear()
-g.big.close()
+QTest.mousePress(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, rect(2).center())
+move(g.view, rect(2).center() + QPoint(4, 3))
+drop(g.view)
+check(not g.selected(), "рука дрогнула на пару точек — это щелчок, а не рамка")
+g.cancel()
+bar_ = g.view.verticalScrollBar()
+sweep(g.view, rect(1).center(), rect(2).center())
+spot_ = LAST[g.view]
+for _ in range(40):                                        # крутит колесо, не отпуская кнопку
+    qapp.sendEvent(g.view.viewport(), QWheelEvent(spot_, g.view.viewport().mapToGlobal(spot_), QPoint(0, 0), QPoint(0, -120), Qt.LeftButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+at_ = g.view.indexAt(spot_.toPoint())
+sel_ = g.selected()
+check(bar_.value() > 300 and len(sel_) > g.model.cols * 3 and sel_ == g.model.items[1:1 + len(sel_)] and (at_.data(phone_page.gallery_view.SHOT_ROLE) in sel_ or at_.data(phone_page.gallery_view.SHOT_ROLE) is None),
+      f"нажал наверху и крутил колесом — выделено всё пройденное: {len(sel_)}")
+drop(g.view)
+g.view.clearSelection()
+del g._shown
+g._refresh(top=True)
 pump(0.2)
-check(g.big is None, "закрыл")
+n_ = len(g.model.items)
+
+# выделить все
+check(g.btn_all.isVisible() and "Выделить все" in g.btn_all.toolTip() and not problems(), f"кнопка «Выделить все» на месте {problems()}")
+t_ = time.perf_counter()
+g.btn_all.click()
+took_ = time.perf_counter() - t_
+check(len(g.selected()) == n_ and not g.btn_all.isVisible() and g.btn_none.isVisible(), f"нажал — выделены все {len(g.selected())}, рядом «×» ({took_:.2f} с)")
+g.filters["video"].click()
+pump(0.2)
+g.view.clearSelection()
+g.btn_all.click()
+check(g.selected() and all(s.video for s in g.selected()) and len(g.selected()) == len(g.model.items), "в «Только видео» — все видео, и только они")
+g.filters["all"].click()
+g.view.clearSelection()
+w.activateWindow()
+g.view.setFocus()
+pump(0.2)
+QTest.keySequence(g.view, QKeySequence(QKeySequence.SelectAll))
+check(len(g.selected()) == len(g.model.items) == 3000, "Ctrl+A — тоже все")
+g.view.clearSelection()
+
+# вид: размер карточек, без дней, имена
+def look(row):
+    """Как человек: «Вид» → строка."""
+    g.btn_look.click()
+    pump(0.1)
+    ok_ = d.looks.isVisible() and row.isVisible()
+    QTest.mouseClick(row, Qt.LeftButton, Qt.NoModifier, row.rect().center())
+    d.looks.hide()
+    pump(0.4)
+    return ok_
+
+
+g.view.scrollToTop()
+cols_, pic_ = g.model.cols, g.view.itemDelegate().box(rect(0), g.model.index(0)).height()
+choose_ = g.model.items[40].id
+g.view.selectionModel().select(g.model.index_of(choose_), g.view.selectionModel().SelectionFlag.Select)
+check(look(d.sizes["small"]) and g.model.cols > cols_ and rows_ok(), f"мелкие — в ряду больше: {cols_} → {g.model.cols}")
+check(g.view.itemDelegate().box(rect(0), g.model.index(0)).height() < pic_ and spaces()[0][1] == phone_page.SHOT_GAP + phone_page.DAY_H, f"и ниже, просветы прежние: {spaces()}")
+shot("gallery_18_small.png")
+check(look(d.sizes["big"]) and g.model.cols < cols_ and rows_ok(), f"крупные — меньше: {g.model.cols}")
+shot("gallery_19_big.png")
+check([s.id for s in g.selected()] == [choose_], "выбранное осталось выбранным")
+look(d.sizes["medium"])
+check(g.model.cols == cols_ and rows_ok(), "средние — как было")
+check(look(d.look_days) and len(g.model.cells) == len(g.model.items) and not any(day for _s, day in g.model.cells) and rows_ok(), "без дней — все подряд, без пустых мест")
+top_px = g.view.visualRect(g.model.index(0)).height()
+check(top_px == g.view.cell.height(), "и место под название дня не занято")
+shot("gallery_20_flat.png")
+name_h = g.view.cell.height()
+check(look(d.look_names) and g.view.cell.height() > name_h and g.view.itemDelegate().look(g.model.index(0))[4] == g.model.items[0].name, "имена — под снимками")
+shot("gallery_21_names.png")
+check(cfg["phone_days"] is False and cfg["phone_names"] is True and cfg["phone_size"] == "medium", "выбор запомнен")
+look(d.look_names)
+look(d.look_days)
+check(spaces() == [("день", phone_page.SHOT_GAP + phone_page.DAY_H), ("ряд", phone_page.SHOT_GAP)], f"дни вернулись: {spaces()}")
+g.view.clearSelection()
+icons_ = [g.btn_all, g.btn_trash, g.btn_take, g.btn_look, d.btn_clear, d.btn_all]
+check(all(not b.text() and b.toolTip() and b.accessibleName() for b in icons_), "кнопки — значками, слова — в подсказке")
+
+# «Забрать» можно остановить
+slow_[0] = 0.4
+no_ = g.count_no
+for _ in range(15):                                       # файлы идут один за другим
+    g.files_came()
+    pump(0.1)
+check(g.count_no >= no_ + 2, f"файлы идут подряд — отметки ставятся по ходу, а не в конце ({g.count_no - no_})")
+some_ = [s for s in g.model.items if s.id not in g.here and not s.video][20:30]
+g.take(some_)
+pump(0.1)
+check(g.btn_cancel.isVisible() and g.btn_cancel.isEnabled() and not problems(), f"забираю — рядом «Отменить» {problems()}")
+shot("gallery_16_take.png")
+wait(lambda: d.rc.state()[0] >= 2)
+qapp.sendEvent(d.step_text, QEvent(QEvent.Enter))
+pump(0.9)
+check(d.tip.isVisible() and d.tip.head.text() == d.step_text.text().split(" · ")[0].replace(chr(160), " ") and 0 < d.tip.bar.value() < 1000, f"навёл на «Принимаю» — подсказка с ходом: {d.tip.head.text()}, {d.tip.bar.value()}")
+was_tip = d.tip.bar.value(), d.tip.speed.text()
+check("/с" in was_tip[1] and "осталось" in d.tip.left.text() and " из " in d.tip.left.text(), f"скорость и сколько осталось: {was_tip[1]} | {d.tip.left.text()}")
+d.tip.grab().save(os.path.join(shots, "gallery_17_tip.png"))
+pump(1)
+check(d.tip.bar.value() > was_tip[0], f"и живая: {was_tip[0]} → {d.tip.bar.value()}")
+qapp.sendEvent(d.step_text, QEvent(QEvent.Leave))
+check(d.tip.isHidden(), "увёл мышь — подсказки нет")
+qapp.sendEvent(d.bar, QEvent(QEvent.Enter))
+pump(0.1)
+check(d.tip.isVisible(), "и на кольце она же")
+wait(lambda: any(s.id in g.here for s in some_))
+check(g.note.text() == f"забираю: {len(g.asked)}" and 0 < len(g.asked) < 10, f"счёт убывает по ходу: {g.note.text()}")
+g.btn_cancel.click()
+check(ph.said and wait(lambda: "getstop" in ph.said) and not g.asked and not g.btn_cancel.isVisible() and g.note.text() == "Остановлено", f"«Отменить» — телефон остановлен: {g.note.text()}")
+pump(1.5)
+kept_ = sum(s.id in g.here for s in some_)
+check(0 < kept_ < 10 and all(open(g.here[s.id], "rb").read() == lib[s.id][1] for s in some_ if s.id in g.here), f"что успело — осталось целым ({kept_} из 10), остальное не едет")
+check(d.tip.isHidden(), "приём кончился — подсказки о ходе нет")
+check(wait(lambda: not d.busy) and "не прислал" not in d.step_text.text(), f"и счёт закончен, а не ждёт: {d.step_text.text()}")
+g.take(some_[-1:])
+slow_[0] = 0
+check(wait(lambda: some_[-1].id in g.here), "после отмены «Забрать» работает снова")
+slow_[0] = 0.5
+g.take(some_[-3:-1])
+g.btn_cancel.click()
+pump(1)
+check(not d.busy and d.step_text.text() != "Принято: 0 · 0 Б", f"отменил раньше первого файла — без «Принято: 0»: {d.step_text.text()}")
+slow_[0], g.can_stop = 0, False
+g.asked = {1}
+g._sync()
+check(not g.btn_cancel.isEnabled() and "Обнови Duplio" in g.btn_cancel.property(ui_util.WHY), "прежнее приложение останавливаться не умеет — сказано")
+g.asked, g.can_stop = set(), True
+g._say("")
+for s in some_:                                           # дальше счёт забранного — с чистого листа
+    if s.id in g.here:
+        os.remove(g.here[s.id])
+d.clear_list()
+g.files_came()
+check(wait(lambda: not any(s.id in g.here for s in some_)), "файлы стёрли — галерея это видит")
+
+# двойной щелчок — сразу в программе Windows
+pump(0.4)
+photo_ = next(s for s in g.model.items[3:] if not s.video and s.id not in g.here)
+g.view.scrollTo(g.model.index_of(photo_.id))
+pump(0.2)
+spot = rect(g.model.items.index(photo_)).center()
+opened.clear()
+QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, spot)
+check(wait(lambda: len(opened) == 1) and open(opened[0], "rb").read() == lib[photo_.id][1], "щелчок по фото — сразу в программе Windows, оригинал")
+check(not g.selected() and g.btn_pick.isVisible(), "и ничего не выделилось")
+pump(1.1)
+QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, spot)
+QTest.mouseDClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, spot)
+QTest.mouseRelease(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, spot)
+pump(0.4)
+check(len(opened) == 2, f"привычный двойной щелчок — открывает один раз, а не два ({len(opened) - 1})")
+opened.clear()
+g.view.clearSelection()
+g.view.scrollToTop()
 
 # альбомы
 place(("album", "WhatsApp Images"))
@@ -471,18 +704,22 @@ g.btn_trash.click()
 check("На компьютере копии останутся" in asked[-1][0] and "⚠" not in asked[-1][0], "всё есть на компьютере — без тревоги")
 kept = g.here[home]
 check(wait(lambda: home not in g.model.rows and "В корзине телефона: 1" in g.note.text()), f"убрано: {g.note.text()}")
+g.trashing = 5
+ph.say(trash="part", left=2)
+check(wait(lambda: "В корзине телефона: 3. Не поддались: 2" in g.said), f"часть осталась на телефоне — так и сказано: {g.said}")
 check(os.path.exists(kept), "файл на компьютере не тронут")
 os.remove(g.here[want[1]])
 choose(want[1])
 g.btn_trash.click()
 check("На компьютере копии нет" in asked[-1][0], "копию с диска стёрли секунду назад — вопрос это уже знает")
 wait(lambda: want[1] not in g.model.rows)
-g.open_big(0)
-pump(0.3)
-first, second = g.model.items[0].id, g.model.items[1].id
-QTest.keyClick(g.big, Qt.Key_Delete)
-check(wait(lambda: first not in g.model.rows) and wait(lambda: g.big.shot().id == second and g.big.id == second), "Delete в крупном просмотре — следующий снимок встал на место")
-g.big.close()
+first = g.model.items[0].id
+choose(first)
+w.activateWindow()
+g.view.setFocus()
+pump(0.2)
+QTest.keyClick(g.view, Qt.Key_Delete)
+check(wait(lambda: first not in g.model.rows), "Delete — тот же вопрос, и снимок убран")
 check(trashed == [home, want[1], first], "и просили ровно о них")
 
 # правая кнопка: открыть, копировать, опасное — красным
@@ -491,7 +728,7 @@ clip = QGuiApplication.clipboard()
 pic = next(s for s in g.model.items if not s.video and s.id not in g.here and not g.broken(s.id))
 menu = g.row_menu(g.model.items.index(pic))
 names_ = [a.text() for a in menu.actions() if a.text()]
-check(names_ == ["Открыть", "Открыть в Windows", "Копировать", "Забрать на компьютер", "Удалить с телефона"], f"меню: {names_}")
+check(names_ == ["Открыть", "Копировать", "Забрать на компьютер", "Удалить с телефона"], f"меню: {names_}")
 check([a.text() for a in menu.dangers] == ["Удалить с телефона"], "красное — только удаление")
 menu.popup(QPoint(0, 0))
 pump(0.3)
@@ -541,7 +778,7 @@ slow_[0] = 0.8
 QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, c_)
 QTest.mouseDClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, c_)
 pump(0.3)
-check(g.big is None and g.bar.isVisible() and g.btn_cancel.isVisible() and "Открываю" in g.note.text(), f"двойной щелчок по видео — едет, ход виден: {g.note.text()}")
+check(g.bar.isVisible() and g.btn_cancel.isVisible() and "Открываю" in g.note.text(), f"двойной щелчок по видео — едет, ход виден: {g.note.text()}")
 check(not problems(), f"раскладка с ходом {problems()}")
 shot("gallery_14_pull.png")
 check(wait(lambda: len(opened) == 1) and open(opened[0], "rb").read() == lib[film.id][1] and not g.bar.isVisible(), "и открылось в программе Windows")
@@ -576,16 +813,6 @@ g.view.setFocus()
 pump(0.2)
 QTest.keySequence(g.view, "Ctrl+C")
 check(wait(lambda: "Скопировано: 2" in g.said), "Ctrl+C — оба выбранных")
-g.open_big(g.model.items.index(film))
-pump(0.3)
-check(g.big.btn_open.text() == "Смотреть видео", "крупно у видео — «Смотреть видео»")
-g.big.grab().save(os.path.join(shots, "gallery_11_big.png"))
-QTest.mouseClick(g.big.view, Qt.LeftButton, Qt.NoModifier, g.big.view.rect().center())
-check(len(opened) == 2, "щелчок по кадру — тоже")
-g.big.btn_copy.click()
-check(wait(lambda: "Скопировано: 1" in g.big.note.text()), "«Копировать» есть и в крупном просмотре")
-check([a.text() for a in g.row_menu(g.model.items.index(pic), big=g.big).actions() if a.text()][:2] == ["Открыть в Windows", "Копировать"], "и меню правой кнопки там же")
-g.big.close()
 g.view.selectionModel().clearSelection()
 pump(0.2)
 total = len(g.model.items)
@@ -614,7 +841,7 @@ check(not problems(), f"окно минимального размера {proble
 shot("gallery_5_min.png")
 check(g.model.cols == g._cols() and all(n % g.model.cols == 0 for n, (_s, day) in enumerate(g.model.cells) if day), "ширина другая — дни разложены заново")
 check(rows_ok(), "и ряды снова полные")
-QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.NoModifier, rect(0).center())
+QTest.mouseClick(g.view.viewport(), Qt.LeftButton, Qt.ControlModifier, rect(0).center())
 pump(0.2)
 check(not problems(), f"и с выбранным {problems()}")
 place(("album", "WhatsApp Images"))

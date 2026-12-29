@@ -455,6 +455,33 @@ class Count(Base):
         self.rc._last -= phonecore.QUIET + 1
         self.assertEqual(self.rc.take_finished(), (1, 3, 5))
 
+    def test_rest_is_not_awaited_after_cancel(self):
+        self.put("a", b"123", total=5)
+        self.assertIsNone(self.rc.take_finished())
+        self.rc.enough()
+        self.assertEqual(self.rc.take_finished(), (1, 3, 1))
+
+    def test_file_started_at_the_moment_of_cancel_is_the_last(self):
+        self.put("a", b"123", total=5)
+        self.rc.enough()
+        self.rc.take_finished()
+        self.put("b", b"45", total=5)
+        self.assertEqual(self.rc.take_finished(), (1, 2, 1))
+
+    def test_whole_size_is_known_only_if_told_about_every_pack(self):
+        def put(name, batch, size):
+            head = {"X_Bytes": str(size)} if size else {}
+            self.ask("PUT", None, b"123", X_Name=name, X_Batch=batch, X_Total="3", X_Mtime="1", **head)
+        put("a", "1", 100)
+        put("b", "1", 100)
+        self.assertEqual(self.rc.plan(), 100)                          # одну пачку дважды не считаем
+        put("c", "2", 0)
+        self.assertEqual(self.rc.plan(), 0)                            # про вторую не сказали — всего не знаем
+        self.rc.enough()
+        self.rc.take_finished()
+        put("d", "3", 50)
+        self.assertEqual(self.rc.plan(), 50)
+
     def test_new_pack_after_an_abandoned_one(self):
         self.put("a", b"1", batch="1", total=50)
         self.put("b", b"1", batch="2", total=1)

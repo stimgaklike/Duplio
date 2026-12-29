@@ -487,15 +487,12 @@ scan_widgets("галерея: принятое")
 ph.open_place("all")
 gal.can_trash = False
 said.append(gal.why_no_trash())
-gal.open_big(0)
-pump(0.2)
-for state in (set(), {1}):
-    gal.asked = state
+gal.asked = {1}
+for gal.can_stop in (True, False):
     gal._sync()
-    said.extend(x.text() for x in gal.big.findChildren(QLabel) + gal.big.findChildren(QAbstractButton))
-    said.append(gal.big.btn.property(ui_util.WHY) or "")
-scan_widgets("галерея: крупно")
-gal.big.close()
+    scan_widgets("галерея: забираю")
+    said.append(gal.btn_cancel.property(ui_util.WHY) or "")
+gal.asked = set()
 gal.set_online(False)
 scan_widgets("галерея: телефон не на связи")
 del ph.rc.live.about

@@ -239,9 +239,11 @@ class Receiver:
         self.on_phone = lambda: None     # телефон открыл страницу или приложение
         self.folders = lambda: [self.folder]     # из чего телефон может выбрать
         self.on_folder = lambda path: None       # телефон выбрал другую папку
+        self.on_clash = lambda old, new: None    # имя было занято: (прежний файл, как лёг новый)
         self.on_taken = lambda path: None        # телефон забрал файл, который ему отправили
         self._out = {}                   # что ждёт телефон: номер → (путь, размер, время в мс)
         self._awake = 0.0
+        self._cut = set()                # пачки, которые отменили на компьютере
         self.apk_version = 0             # что лежит в apk — приложение предложит обновиться
         self.ip, self.port = "", 0
         self._server = None
@@ -260,6 +262,7 @@ class Receiver:
         self._seen, self._total, self._done, self._bytes = set(), 0, 0, 0
         self._now = {}                   # принимаются прямо сейчас: ключ → сколько байт пришло
         self._last = 0.0
+        self._plan, self._all_told = 0, False    # сколько байт обещали; обещали ли про каждую пачку
 
     @property
     def on(self):
@@ -488,9 +491,24 @@ class Receiver:
             self._forget()
             return got
 
-    def _begin(self, key, batch, total):
+    def enough(self):
+        """Остальное отменили на компьютере: недосланного не ждём, пачка кончается принятым."""
         with self._lock:
+            self._total = self._done
+            self._cut = set(self._seen)
+
+    def plan(self):
+        """Сколько байт всего ждём; телефон не сказал (приложение до 0.8.17, страница) — 0."""
+        with self._lock:
+            return self._plan if self._all_told else 0
+
+    def _begin(self, key, batch, total, size=0):
+        with self._lock:
+            if batch in self._cut:               # файл, начатый телефоном в миг отмены: только он, остальных не будет
+                total, size = 1, 0
             if batch not in self._seen:          # вторая пачка поверх первой — считаем вместе
+                self._plan = (self._plan if self._now else self._bytes) + size
+                self._all_told = bool(size) and (self._all_told or not self._seen)
                 self._seen.add(batch)
                 self._total = (self._total if self._now else self._done) + total    # прошлую бросили — не ждём
             self._now[key] = 0
@@ -755,7 +773,8 @@ def _handler(rc):
             name = clean_name(unquote(self.headers.get("X-Name", "")))
             key = object()
             part = os.path.join(folder, f".duplio-{secrets.token_hex(8)}.part")
-            rc._begin(key, self.headers.get("X-Batch", "")[:40], total)
+            plan = self.headers.get("X-Bytes", "")
+            rc._begin(key, self.headers.get("X-Batch", "")[:40], total, int(plan) if re.fullmatch(r"\d{1,15}", plan) else 0)
             got = None
             try:
                 os.makedirs(folder, exist_ok=True)
@@ -776,6 +795,8 @@ def _handler(rc):
                 except (ValueError, OSError, OverflowError):
                     pass                                   # без даты файл всё равно целый
                 path = place(part, rc.place_for(folder, name), name)
+                if os.path.basename(path) != name:       # имя занято: лёг рядом, что с ним делать — спросит окно
+                    rc.on_clash(os.path.join(os.path.dirname(path), name), path)
                 rc.on_file(path, size)               # раньше _end: пачка не закончится без этого файла
                 got = size
             except OSError as e:

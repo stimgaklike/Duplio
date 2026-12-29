@@ -39,7 +39,7 @@ class Live:
         self.running = 0                 # сколько связей ещё не закончили, вместе с последней записью
         self._links = {}                 # номер телефона → его соединение
         self._out = {}                   # соединение → (что ему сказать, чем разбудить его поток)
-        self.on_trash = lambda phone, what: None     # ответ на просьбу убрать в корзину: now, asked, done, no, never
+        self.on_trash = lambda phone, what: None     # ответ на просьбу убрать в корзину: now, asked, done, no, never, part:2 — два не поддались
         self.on_lend = lambda job, i: None                   # «посмотреть»: этот файл телефон не отдал
         self.on_change = lambda phone: None          # связь появилась, пропала или телефон сказал, что умеет
         self.on_port = lambda phone, port: None      # на каком порту телефон ждёт зова; 0 — больше не ждёт
@@ -177,7 +177,8 @@ class Live:
                         f"{k}={clean(msg.get(k, ''))}" for k in ("bat", "charge", "screen", "doze")]))
                 elif "trash" in msg:
                     self.write("корзина", clean(msg["trash"]))
-                    self.on_trash(phone, str(msg["trash"]))
+                    left = msg.get("left")
+                    self.on_trash(phone, str(msg["trash"]) + (f":{left}" if isinstance(left, int) else ""))
                 elif "lend" in msg:                       # один из файлов «посмотреть» телефон отдать не смог
                     self.on_lend(str(msg["lend"]), int(msg.get("id") or 0))
                 elif "quiet" in msg:
