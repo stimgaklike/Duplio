@@ -216,6 +216,9 @@ class Films:
     def close(self):
         self.stop()
         for f in self.films.values():
+            with f.cond:
+                f.bad = True                             # кто ждёт байты — не ждёт: иначе файл занят и не сотрётся
+                f.cond.notify_all()
             f.shut()
         if self.server is not None:
             self.server.shutdown()

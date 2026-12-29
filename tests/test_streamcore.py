@@ -51,7 +51,7 @@ class Phone:
 class Stream(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="dup_film_")
-        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.addCleanup(self.clean)
         for name, value in ((gallerycore, ("WORK", self.dir)), (streamcore, ("NEAR", 1 << 20))):
             old = getattr(name, value[0])
             setattr(name, *value)
@@ -63,12 +63,21 @@ class Stream(unittest.TestCase):
         self.url = self.films.url(self.shot)
         self.film = next(iter(self.films.films.values()))
 
+    def clean(self):
+        """Файл ещё держит поток, который отдавал его проигрывателю, — ждём, иначе папка остаётся на диске."""
+        def gone():
+            shutil.rmtree(self.dir, True)
+            return not os.path.exists(self.dir)
+        self.assertTrue(self.wait(gone), "временная папка не убралась")
+
     def get(self, rng=None, n=None, path=None, method="GET"):
         host, tail = self.url[7:].split("/", 1)
         c = http.client.HTTPConnection(host, timeout=10)
-        self.addCleanup(c.close)
         c.request(method, path or "/" + tail, headers={"Range": f"bytes={rng}"} if rng else {})
         r = c.getresponse()
+        shut = c.close
+        c.close = lambda: (r.close(), shut())            # недочитанный ответ сам держит соединение открытым
+        self.addCleanup(c.close)
         return r.status, dict(r.getheaders()), r.read(n) if n else r.read(), c
 
     def wait(self, cond, sec=5):
