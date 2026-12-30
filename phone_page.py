@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QFileDialog, QFi
 
 import clashcore
 import dupcore
+import explorercore
 import gallery_view
 import i18n
 import logs
@@ -529,6 +530,7 @@ class PhoneBridge(QObject):
     taken = Signal()
     paired = Signal()
     linked = Signal(str)
+    names = Signal(object)                # папки телефонов в Проводнике
     ask = Signal()                        # телефон просится — сверить код
 
 
@@ -539,9 +541,9 @@ class PhonePage(QWidget):
     send = Signal(str, object)            # ("compress" / "convert" / "meta", пути)
     finished = Signal(int, object, str)   # сколько, байт, папка — для уведомления
 
-    def __init__(self, cfg, colors, page, apk):
+    def __init__(self, cfg, colors, page, apk, icon=""):
         super().__init__(objectName="page")
-        self.cfg, self.colors = cfg, colors
+        self.cfg, self.colors, self.icon = cfg, colors, icon
         self.rc = phonecore.Receiver(self.folder_from_cfg(), page, apk, i18n.LANG,
                                      os.path.join(os.path.dirname(settings.PATH), "phone.pem"))
         self.rc.phones = list(cfg.get("phones", []))
@@ -588,6 +590,7 @@ class PhonePage(QWidget):
         clashcore.restore(self.recent())
         if cfg.get("phone_on"):
             self.turn_on()
+        self._explore()
 
     @property
     def busy(self):
@@ -661,9 +664,13 @@ class PhonePage(QWidget):
         self.gallery.enough = self.rc.enough
         self.gallery.where_to = self._where_to
         self.gallery.quiet = lambda: bool((self.rc.live.about(self.gallery.phone) or {}).get("quiet"))
-        self.rc.loans, self.rc.live.on_lend = self.gallery.loans, self.gallery.lend_refused
+        self.rc.loans = self.gallery.loans
+        self.explorer = explorercore.Service(self.rc, self.icon, gallery_view.album_name, self._phone_name, lambda names: self.bridge.names.emit(names))
+        self.bridge.names.connect(lambda names: self._save("phone_explorer_names", names))
+        self.rc.live.on_lend = lambda job, i: (self.gallery.lend_refused(job, i), self.explorer.refused(job))
         self.rc.films = self.gallery.films
-        self.rc.on_gallery, self.rc.on_thumbs = self.gallery.on_gallery, self.gallery.on_thumbs
+        self.rc.on_gallery = lambda phone, data: (self.gallery.on_gallery(phone, data), self.explorer.gallery(phone, data))
+        self.rc.on_thumbs = lambda phone, side, got: (self.gallery.on_thumbs(phone, side, got), self.explorer.got_thumbs(phone, side, got))
         self.gallery.changed.connect(self._show_places)
         self.stack.addWidget(self.gallery)
         self._build_off()
@@ -770,6 +777,12 @@ class PhonePage(QWidget):
         self.ask.setChecked(bool(self.cfg.get("phone_ask")))
         self.ask.toggled.connect(lambda on: self._save("phone_ask", on))
         self.ask.setToolTip(tr("Когда забираешь снимки отсюда. Отправленное с телефона ложится в папку выше."))
+        self.shelf = U.PopupRow(tr("Телефон в Проводнике"))
+        self.shelf.setChecked(bool(self.cfg.get("phone_explorer")))
+        self.shelf.toggled.connect(self._shelf)
+        self.shelf.setToolTip(tr("Слева в Проводнике появится «Duplio»: внутри — снимки телефона. Места они не занимают, приезжает только то, что откроешь. "
+                                 "Отсюда на телефоне ничего не удалить. Нужно «Держать связь» в приложении."))
+        self.shelf.setVisible(explorercore.possible())
         self.browser = U.PopupRow(tr("Без приложения, со страницы"))
         self.browser.setChecked(self.rc.browser)
         self.browser.toggled.connect(self._browser)
@@ -779,8 +792,37 @@ class PhonePage(QWidget):
         self.btn_off = QPushButton(tr("Выключить приём"))
         self.btn_off.clicked.connect(lambda: (self.more.hide(), self.toggle()))
         self.btn_off.setToolTip(tr("Приём работает и из трея. В чужом Wi\u2011Fi его лучше выключить."))
-        for w in (where, self.ask, self.sort, self.browser, line, self.btn_off):
+        for w in (where, self.ask, self.sort, self.shelf, self.browser, line, self.btn_off):
             self.more.lay.addWidget(w)
+
+    def _phone_name(self, phone):
+        return short_name(next((p["name"] for p in self.rc.phones if p["id"] == phone), tr("Телефон")))
+
+    def _shelf(self, on):
+        """Галочка «Телефон в Проводнике»: включил — папка сразу открывается."""
+        self._save("phone_explorer", on)
+        self.more.hide()
+        if on:
+            if self._explore():
+                U.open_file(self.cfg["phone_explorer_root"])
+        else:
+            self.explorer.remove()
+            self._save("phone_explorer_root", "")
+            self._save("phone_explorer_names", {})
+
+    def _explore(self):
+        """Включить папку, если просили."""
+        if not self.cfg.get("phone_explorer") or self.explorer.on or not explorercore.possible():
+            return self.explorer.on
+        if not self.cfg.get("phone_explorer_root"):
+            self._save("phone_explorer_root", explorercore.default_root())
+        try:
+            self.explorer.start(self.cfg["phone_explorer_root"], self.cfg.get("phone_explorer_names"))
+            self.explorer.phones([p["id"] for p in self.rc.phones])
+        except OSError as e:
+            log.warning("Проводник: папка не включилась: %s", e)
+            U.warn(self, tr("Папка в Проводнике не включилась.\n\n{err}", err=e)) if self.window().isVisible() else None
+        return self.explorer.on
 
     def _pick_folder(self):
         self.more.hide()
@@ -1056,6 +1098,7 @@ class PhonePage(QWidget):
             self.linking = False                      # подключился — код больше не нужен
         self._show_code()
         self._show_out()
+        self.explorer.phones([p["id"] for p in self.rc.phones])
         self._linked("")                              # отключённого телефона галерея больше не касается
         if new and not self.busy:
             self.step_text.setText(tr("Телефон подключён"))
@@ -1131,6 +1174,7 @@ class PhonePage(QWidget):
         if self.pairing is not None:
             self.pairing.finish(None)
         self.gallery.cancel()
+        self.explorer.stop()
         self.rc.live.on_change = lambda _phone: None     # связь рвётся уже после окна — говорить некому
         self.rc.stop()
 
@@ -1177,6 +1221,8 @@ class PhonePage(QWidget):
     # ---------- галерея телефона
 
     def _tell(self, msg):
+        if msg.get("do") == "rest" and self.explorer.on:      # галерею закрыли, а перемены нужны ещё и папке в Проводнике
+            return True
         return self.rc.live.say(self.gallery.phone, msg)
 
     def show_view(self, key):
@@ -1185,6 +1231,10 @@ class PhonePage(QWidget):
         self._watch()
 
     def _linked(self, phone):
+        self.explorer.linked(phone)
+        self._link_gallery(phone)
+
+    def _link_gallery(self, phone):
         """Телефон, который держит связь, появился или пропал. Галерея — у того, кто на связи."""
         ready = [p["id"] for p in self.rc.phones if "gallery" in ((s := self.rc.live.about(p["id"])) or {}).get("can", ())
                  and s["on"]]

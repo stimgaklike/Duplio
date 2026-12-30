@@ -38,6 +38,12 @@ class InstallerTalksToApp(unittest.TestCase):
         m = re.search(r"AppMutex = '([^']*)';", self.text)
         self.assertEqual(m.group(1), app.APP_MUTEX)
 
+    def test_uninstall_clears_file_explorer(self):
+        """Папку в Проводнике убирает сама программа, пока она и её настройки ещё на диске."""
+        m = re.search(r'(?s)\[UninstallRun\].*?Parameters: "([^"]*)"; Flags: ([^;]*);', self.text)
+        self.assertEqual(m[1], app.FORGET)
+        self.assertIn("waituntilterminated", m[2])
+
     def test_file_keeps_bom(self):
         # Без BOM Windows PowerShell 5 и старые инструменты читают русский текст как ANSI.
         self.assertTrue(self.raw.startswith(b"\xef\xbb\xbf"))

@@ -65,6 +65,10 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 ; После обычной установки — галочка «Запустить Duplio»; после тихого обновления из программы — запуск сразу.
 Filename: "{app}\Duplio.exe"; Description: "{cm:LaunchProgram,Duplio}"; Flags: nowait postinstall
 
+[UninstallRun]
+; Папка «Duplio» в Проводнике: убрать её и записи о ней, пока настройки ещё на месте.
+Filename: "{app}\Duplio.exe"; Parameters: "--forget-explorer"; Flags: runhidden waituntilterminated; RunOnceId: "ForgetExplorer"
+
 [UninstallDelete]
 ; Настройки и журнал — чтобы после удаления ничего не осталось.
 Type: filesandordirs; Name: "{userappdata}\Duplio"

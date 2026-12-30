@@ -275,6 +275,7 @@ class Receiver:
         self.on_gallery = lambda phone, data: None              # список снимков телефона или перемены в нём
         self.on_thumbs = lambda phone, side, got: None         # картинки: номер → JPEG
         self.loans = None                # gallerycore.Loans: файлы «посмотреть» — открыть или вставить
+        self.cloud = None                # explorercore.Cloud: папка в Проводнике; её файлы просят номером «x-…»
         self.films = None                # streamcore.Films: видео, которое смотрят, не дожидаясь всего файла
         self.on_log = lambda phone, text: None                 # журнал приложения с телефона
         self._forget()
@@ -828,8 +829,11 @@ def _handler(rc):
             """Файл «посмотреть»: просили — ложится во временную папку, в приём и его счёт не попадает."""
             size, i = self.headers.get("Content-Length", ""), self.headers.get("X-Id", "")
             job = self.headers.get("X-Job", "")
-            if not re.fullmatch(r"\d{1,15}", size) or not re.fullmatch(r"\d{1,19}", i) or rc.loans is None:
+            if not re.fullmatch(r"\d{1,15}", size) or not re.fullmatch(r"\d{1,19}", i) or rc.loans is None and not job.startswith("x-"):
                 self._reply(400)
+                return
+            if job.startswith("x-"):
+                self._cloud(job[2:], int(i), int(size))
                 return
             if "X-From" in self.headers:
                 self._film(job, int(size))
@@ -858,6 +862,25 @@ def _handler(rc):
                 return
             finally:
                 rc.loans.end(job, i, part, whole)
+            self._reply(200, b"ok")
+
+        def _cloud(self, job, i, size):
+            """Файл, который открыли в Проводнике: сразу Windows, мимо диска."""
+            cloud = rc.cloud
+            if cloud is None or not cloud.accept(job, i, size):
+                self._reply(409)
+                return
+            try:
+                while size:
+                    data = self._more(min(size, CHUNK))
+                    if not cloud.write(job, data):
+                        return                             # не нужно — телефон увидит обрыв
+                    size -= len(data)
+                    rc._busy()
+            except OSError as e:
+                log.info("Проводник: файл не дошёл (%s)", type(e).__name__)
+                cloud.fail(job)
+                return
             self._reply(200, b"ok")
 
         def _film(self, job, size):

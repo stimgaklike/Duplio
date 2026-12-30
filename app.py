@@ -223,7 +223,7 @@ class MainWindow(QMainWindow):
         self.meta = MetaPage(cfg, self.colors)
         self.download = DownloadPage(cfg, self.colors)
         self.phone = PhonePage(cfg, self.colors, resource(os.path.join("phone", "page.html")),
-                               resource(os.path.join("phone", "Duplio.apk")))
+                               resource(os.path.join("phone", "Duplio.apk")), resource("icon.ico"))
         self.settings = SettingsPage(cfg, self.colors)
         self.tabs.addTab(self.dups, tr("Дубликаты"), "copies")
         self.tabs.addTab(self.compress, tr("Сжатие"), "squeeze")
@@ -766,8 +766,17 @@ def listen(win):
     return server
 
 
+FORGET = "--forget-explorer"
+
+
 def main():
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    if FORGET in sys.argv[1:]:                      # зовёт удаление программы: убрать папку из Проводника
+        import explorercore
+        root = settings.load().get("phone_explorer_root")
+        if root:
+            explorercore.wipe(root)
+        return
     app = QApplication(sys.argv)
     app.setApplicationName(U.APP_TITLE)
     app.setQuitOnLastWindowClosed(False)            # окно может прятаться в трей

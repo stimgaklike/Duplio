@@ -127,7 +127,7 @@ class FakePhone:
     """Отвечает, как Shelf.java."""
 
     def __init__(self):
-        self.said, self.asked, self.mute = [], [], False
+        self.said, self.asked, self.mute, self.turn, self.listed = [], [], False, threading.Lock(), 0
         self.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         self.ctx.check_hostname, self.ctx.verify_mode = False, ssl.CERT_NONE
         raw = socket.create_connection(("127.0.0.1", w.phone.rc.port), 10)
@@ -137,7 +137,7 @@ class FakePhone:
         self.f = self.sock.makefile("rb")
         while self.f.readline().strip():
             pass
-        self.say(about={"can": ["gallery", "trash", "getstop", "film"] + ["lend"] * lends[0], "quiet": quiet[0]})
+        self.say(about={"can": ["gallery", "trash", "getstop", "film", "read"] + ["lend"] * lends[0], "quiet": quiet[0]})
         threading.Thread(target=self.loop, daemon=True).start()
 
     def say(self, **m):
@@ -165,7 +165,12 @@ class FakePhone:
 
     def do(self, m):
         if m["do"] == "list":
-            self.send("POST", "/app/gallery", json.dumps({"access": 2, "all": [v[0] for v in lib.values()]}))
+            with self.turn:                               # как настоящий телефон: списки — по одному, по очереди
+                self.send("POST", "/app/gallery", json.dumps({"access": 2, "all": [v[0] for v in list(lib.values())]}))
+                self.listed += 1
+        elif m["do"] == "read":
+            i = m["ids"][0]
+            self.send("PUT", "/app/lend", lib[i][1], X_Job=m["job"], X_Id=i)
         elif m["do"] == "thumbs":
             self.asked += m["ids"]
             body = b"".join(struct.pack(">QI", i, len(j)) + j for i in m["ids"] for j in [jpeg(i, m["side"]) if i != 2999 else b""])
@@ -950,6 +955,47 @@ pump(0.2)
 check(not problems(), f"и в альбоме {problems()}")
 shot("gallery_9_min_album.png")
 place("all")
+
+# «Телефон в Проводнике»: та же галерея папкой; файл читает чужая программа
+import subprocess  # noqa: E402
+
+import explorercore  # noqa: E402
+if explorercore.possible():
+    opened_, real_open = [], phone_page.U.open_file
+    phone_page.U.open_file = opened_.append
+    d.shelf.click()
+    shelf_ = cfg["phone_explorer_root"]
+    album_ = os.path.join(shelf_, "S24 Ultra", "Камера")
+    want_ = [s for s in g.all if s.album == "Camera"]
+    check(cfg["phone_explorer"] and opened_ == [shelf_] and e2e_isolate._NoEntry.written[-1] == shelf_, "включил — папка открылась и записана в Проводник")
+    check(wait(lambda: os.path.isdir(album_) and len(os.listdir(album_)) == len(want_), 40), f"в папке телефона все снимки альбома: {len(os.listdir(album_)) if os.path.isdir(album_) else 0} из {len(want_)}")
+    s_ = want_[7]
+    out_ = []
+    threading.Thread(target=lambda: out_.append(subprocess.run([sys.executable, "-c", "import sys;sys.stdout.buffer.write(open(sys.argv[1],'rb').read())",
+                                                                os.path.join(album_, s_.name)], capture_output=True).stdout), daemon=True).start()
+    check(wait(lambda: out_) and out_[0] == lib[s_.id][1], "чужая программа прочитала снимок байт в байт")
+    t_ = []
+    threading.Thread(target=lambda: t_.append(d.explorer._jpeg(os.path.join(album_, s_.name))), daemon=True).start()
+    check(wait(lambda: t_) and t_[0][:3] == b"\xff\xd8\xff", "картинка для Проводника пришла с телефона")
+    n_ = ph.said.count("rest")
+    place("files")
+    pump(0.3)
+    check(ph.said.count("rest") == n_, "галерею закрыли, а перемены папке нужны — телефон не отпускаем")
+    place("all")
+    pump(0.3)
+    wait(lambda: ph.listed == ph.said.count("list"))
+    lib[90001] = [[90001, 0, NOW, 5, NOW // 1000 * 1000, "свежий.jpg", 0, "Camera"], b"12345"]
+    del lib[s_.id]
+    ph.send("POST", "/app/gallery", json.dumps({"access": 2, "add": [lib[90001][0]], "gone": [s_.id]}))
+    check(wait(lambda: os.path.exists(os.path.join(album_, "свежий.jpg")) and not os.path.exists(os.path.join(album_, s_.name))), "сфотографировал — появился, удалил на телефоне — исчез")
+    check(settings.load()["phone_explorer_names"] == {ME: "S24 Ultra"}, "папка телефона запомнена")
+    d.shelf.click()
+    check(not os.path.exists(shelf_) and not d.explorer.on and e2e_isolate._NoEntry.written[-1] == "" and not cfg["phone_explorer_root"], "выключил — папки и записи нет")
+    phone_page.U.open_file = real_open
+    del lib[90001]
+    pump(0.6)
+    wait(lambda: ph.listed == ph.said.count("list"))
+    pump(0.2)
 
 # большая галерея
 for n in range(4000, 40000):

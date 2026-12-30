@@ -494,6 +494,10 @@ EN = {
     "Когда забираешь снимки отсюда. Отправленное с телефона ложится в папку выше.": "When you copy photos from here. Files sent from the phone go to the folder above.",
     "Куда сохранить: {n} {files}": "Where to save: {n} {files}",
     "В папки «Фото», «Видео», «Документы» и другие": "Into folders: Photos, Videos, Documents and others",
+    "Телефон в Проводнике": "Phone in File Explorer",
+    "Телефон": "Phone",
+    "Слева в Проводнике появится «Duplio»: внутри — снимки телефона. Места они не занимают, приезжает только то, что откроешь. Отсюда на телефоне ничего не удалить. Нужно «Держать связь» в приложении.": "“Duplio” appears on the left in File Explorer with your phone's photos inside. They take no space: only what you open is copied. Nothing can be deleted from the phone here. Needs “Stay connected” in the app.",
+    "Папка в Проводнике не включилась.\n\n{err}": "The File Explorer folder could not be turned on.\n\n{err}",
     "Без приложения, со страницы": "Without the app, from a web page",
     "Файлы отправляют прямо из браузера телефона. Такая передача не шифруется.":
         "Files are sent straight from the phone's browser. This transfer is not encrypted.",

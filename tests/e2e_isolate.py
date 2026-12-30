@@ -6,6 +6,7 @@
 """
 
 import atexit
+import os
 import shutil
 import tempfile
 
@@ -44,3 +45,28 @@ def start_problems(page):
 import clashcore  # noqa: E402
 
 clashcore.shell_move = lambda paths, folder, hwnd=None: False      # окно Windows о совпавших именах на экран владельца не выпускать
+
+import explorercore  # noqa: E402
+
+
+class _NoEntry(explorercore.Entry):
+    """Записи для Проводника — не настоящие: у владельца стоит свой Duplio."""
+
+    written = []
+
+    def write(self):
+        self.written.append(self.root)
+
+    def remove(self):
+        self.written.append("")
+
+
+class _NoPictures(explorercore.Pictures):
+    def start(self):
+        return True
+
+
+explorercore.Service.__init__.__defaults__ = (_NoEntry, _NoPictures)
+_home = tempfile.mkdtemp(prefix="dup_e2e_explorer_")
+atexit.register(shutil.rmtree, _home, True)
+explorercore.default_root = lambda: os.path.join(_home, "Duplio")

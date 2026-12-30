@@ -52,6 +52,9 @@ DEFAULTS = {
     "phone_sort": False,         # раскладывать принятое: «Фото», «Видео», «Документы»…
     "phone_ask": False,          # «Забрать на ПК» каждый раз спрашивает, в какую папку
     "phone_ask_dir": "",         # какую выбрали в прошлый раз: с неё окно и начинает
+    "phone_explorer": False,     # папка «Duplio» в Проводнике
+    "phone_explorer_root": "",   # где она лежит
+    "phone_explorer_names": {},  # номер телефона → его папка
     "phone_size": "medium",      # карточки снимков: small, medium, big
     "phone_days": True,          # галерея по дням; нет — все снимки подряд
     "phone_names": False,        # в галерее — имя под снимком
@@ -110,7 +113,7 @@ def sanitize(data):
     if not isinstance(data.get("convert_custom"), dict):
         data["convert_custom"] = {}
     for key in ("tray_hint_shown", "check_updates", "dl_agreed", "dl_allowed", "convert_beside", "phone_on",
-                "phone_sort", "phone_ask", "phone_browser", "phone_days", "phone_names"):
+                "phone_sort", "phone_ask", "phone_explorer", "phone_browser", "phone_days", "phone_names"):
         if not isinstance(data.get(key), bool):
             data[key] = DEFAULTS[key]
     ck = data.get("compress_kinds")
@@ -120,7 +123,7 @@ def sanitize(data):
     if not isinstance(mg, list) or not set(mg) <= META_GROUPS:
         data["meta_groups"] = list(DEFAULTS["meta_groups"])
     for key in ("last_folder", "compress_folder", "meta_folder", "meta_copies", "dl_folder", "convert_folder",
-                "phone_folder", "phone_ask_dir", "phone_token"):
+                "phone_folder", "phone_ask_dir", "phone_explorer_root", "phone_token"):
         if not isinstance(data.get(key), str):
             data[key] = ""
     dr = data.get("dup_recent")
@@ -130,6 +133,9 @@ def sanitize(data):
         rows = data.get(key)
         data[key] = [r for r in rows if isinstance(r, dict) and isinstance(r.get("path"), str) and
                      all(type(r.get(k)) is int for k in ("when", "n", "size", "done"))][:5] if isinstance(rows, list) else []
+    en = data.get("phone_explorer_names")
+    if not isinstance(en, dict) or not all(isinstance(v, str) and v for v in en.values()):
+        data["phone_explorer_names"] = {}
     pf = data.get("phone_folders")
     if not isinstance(pf, list) or not all(isinstance(p, str) for p in pf):
         data["phone_folders"] = []
