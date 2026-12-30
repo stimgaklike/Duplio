@@ -15,7 +15,6 @@ PATHS = {
     "link": "M10 14a4 4 0 0 0 6 .5l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 6 6l1-1", "chevron": "M6 9l6 6 6-6", "go": "M9 5l7 7-7 7", "more": "M5 12h.01M12 12h.01M19 12h.01",
     "left": "M20 12H5M11 6l-6 6 6 6", "right": "M4 12h15M13 6l6 6-6 6",
     "zoom": "M10.5 4a6.5 6.5 0 1 0 .01 0M15.5 15.5L20 20M10.5 8v5M8 10.5h5", "paste": "M8 5H5v16h14V5h-3M9 3h6v4H9zM9 12h6M9 16h4",
-    "pick": "M4 4h16v16H4zM8 12.5l3 3 5.5-6",
     "broom": "M4 20h16M6 20l2-8h8l2 8M12 12V4",
     "trash": "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
     "grid": "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z", "rows": "M4 6h16M4 12h16M4 18h16",

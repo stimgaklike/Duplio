@@ -30,7 +30,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton  # no
 
 qapp = QApplication(sys.argv)
 
-from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtCore import QPointF, QTimer  # noqa: E402
 import app  # noqa: E402
 from pair_dialog import PairArt  # noqa: E402
 import e2e_isolate  # noqa: E402,F401  — рабочие папки всех вкладок временные
@@ -38,7 +38,7 @@ import phone_page  # noqa: E402
 import phonecore  # noqa: E402
 import qrcore  # noqa: E402
 import securecore  # noqa: E402
-from PySide6.QtGui import QColor, QImage  # noqa: E402
+from PySide6.QtGui import QColor, QImage, QMouseEvent  # noqa: E402
 import ui_util  # noqa: E402
 
 shots = sys.argv[1] if len(sys.argv) > 1 else tempfile.gettempdir()
@@ -395,6 +395,24 @@ shot("phone_5_chosen.png")
 urls = {os.path.normpath(u.toLocalFile()) for u in d.grid.mimeData(d.grid.selectedItems()).urls()}
 check(urls == {os.path.join(to, "красная.jpg"), os.path.join(to, "текст.txt")}, "мышкой наружу уходят сами файлы")
 check(d.grid.supportedDropActions() == phone_page.Qt.CopyAction, "только копия: перетаскивание не уносит файл")
+opened.clear()
+at_ = cell("красная.jpg")[1].center()
+QTest.mouseClick(d.grid.viewport(), phone_page.Qt.LeftButton, phone_page.Qt.NoModifier, at_)
+pump(0.3)
+check(not opened and [x.text() for x in d.grid.selectedItems()] == ["красная.jpg"], "в принятом щелчок — только выделяет")
+QTest.mouseDClick(d.grid.viewport(), phone_page.Qt.LeftButton, phone_page.Qt.NoModifier, at_)
+check([os.path.normpath(p) for p in opened] == [os.path.join(to, "красная.jpg")], f"двойной — открывает, один раз: {opened}")
+opened.clear()
+drags_, real_drag = [], phone_page.QListWidget.startDrag
+phone_page.QListWidget.startDrag = lambda self, a: drags_.append([x.text() for x in self.selectedItems()])
+other_ = cell("текст.txt")[1].center()
+QTest.mousePress(d.grid.viewport(), phone_page.Qt.LeftButton, phone_page.Qt.NoModifier, other_)
+for k_ in (15, 30, 45):
+    p_ = phone_page.QPoint(other_.x() + k_, other_.y())
+    qapp.sendEvent(d.grid.viewport(), QMouseEvent(phone_page.QEvent.MouseMove, QPointF(p_), d.grid.viewport().mapToGlobal(QPointF(p_)), phone_page.Qt.NoButton, phone_page.Qt.LeftButton, phone_page.Qt.NoModifier))
+QTest.mouseRelease(d.grid.viewport(), phone_page.Qt.LeftButton, phone_page.Qt.NoModifier, other_)
+phone_page.QListWidget.startDrag = real_drag
+check(drags_ and drags_[0] == ["текст.txt"], f"тянут невыделенный — едет он один: {drags_}")
 d.grid.clearSelection()
 d.sizes["small"].click()
 pump(0.2)

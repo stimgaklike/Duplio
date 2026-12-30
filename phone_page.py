@@ -11,7 +11,7 @@ import time
 
 from PySide6.QtCore import (QEvent, QFileInfo, QItemSelection, QItemSelectionModel, QMimeData, QObject, QPoint, QRect, QRectF, QSize, QStandardPaths, Qt, QTimer, QUrl,
                             Signal)
-from PySide6.QtGui import QColor, QDrag, QFont, QMouseEvent, QFontMetrics, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
 from PySide6.QtNetwork import QAbstractSocket, QNetworkInterface
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QFileDialog, QFileIconProvider, QFrame, QHBoxLayout, QLabel, QListWidget, QProgressBar,
                                QListView, QListWidgetItem, QMenu, QPushButton, QSizePolicy, QStackedWidget, QStyle,
@@ -149,8 +149,6 @@ class Sweep:
     """Ведёшь мышкой — выделяется всё подряд от места, где нажали, до курсора, как в телефоне. Обычная рамка берёт прямоугольник:
     довёл её до одинокого снимка в последнем ряду — и выделенным оставался один первый столбик."""
 
-    picking = by_hand = False             # «Выбор»: щелчок отмечает, а не открывает; включён кнопкой, а не сам
-    last_open = (None, 0.0)
     start = spot = done = None            # где нажали (от начала списка), последнее движение, что уже выделено
     kept = None                           # с Ctrl — прежнее выделение остаётся
 
@@ -177,40 +175,24 @@ class Sweep:
     def _sweeping(self):
         return self.start is not None and self.spot is not None and self.state() == QAbstractItemView.DragSelectingState
 
-    # ---------- «Выбор»
+    # ---------- мышь и клавиши — как в Проводнике: щелчок выделяет, двойной открывает, Ctrl и Shift добавляют (это умеет сама Qt)
 
-    def start_picking(self):
-        self.by_hand = True
-        self.settle()
-        self.picked_mode.emit()
+    def _can(self, index):
+        return index.isValid() and bool(index.flags() & Qt.ItemIsSelectable)
 
-    def leave(self):
-        """Выйти из «Выбора»: ничего не отмечено, щелчок снова открывает."""
-        self.by_hand = False
-        self.clearSelection()
-        self.settle()
-        self.picked_mode.emit()
+    def mouseDoubleClickEvent(self, e):
+        at = self.indexAt(e.position().toPoint())
+        super().mouseDoubleClickEvent(e)
+        if e.button() == Qt.LeftButton and e.modifiers() == Qt.NoModifier and self._can(at):
+            self.opened.emit(at)
 
-    def settle(self):
-        """Отметили хоть что-то (рамкой, с Ctrl, «Выделить все») — режим включается сам; сняли всё — сам уходит."""
-        self.picking = self.by_hand or self.selectionModel().hasSelection()
-
-    def selectionCommand(self, index, event=None):
-        if isinstance(event, QMouseEvent) and not event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier):
-            toggle = self.picking and event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton and index.isValid()
-            return QItemSelectionModel.Toggle if toggle else QItemSelectionModel.NoUpdate
-        return super().selectionCommand(index, event)
-
-    def mouseReleaseEvent(self, e):
-        """Щелчок без «Выбора» — открыть. Привычный двойной щелчок не открывает дважды."""
-        at, plain = self.indexAt(e.position().toPoint()), e.button() == Qt.LeftButton and e.modifiers() == Qt.NoModifier
-        near = self.start is not None and (e.position().toPoint() + QPoint(0, self.verticalScrollBar().value()) - self.start).manhattanLength() < NEAR
-        was, now = self.was_picking, time.monotonic()
-        super().mouseReleaseEvent(e)
-        if plain and near and not was and not self.picking and at.isValid():
-            if self.last_open[0] != at.row() or now - self.last_open[1] > 1:
-                self.last_open = at.row(), now
-                self.opened.emit(at)
+    def keyPressEvent(self, e):
+        """Enter открывает единственный выбранный."""
+        rows = {i.row() for i in self.selectionModel().selectedIndexes()} if e.key() in (Qt.Key_Return, Qt.Key_Enter) else ()
+        if len(rows) == 1:
+            self.opened.emit(self.model().index(rows.pop(), 0))
+        else:
+            super().keyPressEvent(e)
 
     def setSelection(self, rect, command):
         if self._sweeping():
@@ -221,8 +203,9 @@ class Sweep:
 
     def mousePressEvent(self, e):
         self.start, self.spot, self.done = e.position().toPoint() + QPoint(0, self.verticalScrollBar().value()), None, None
-        self.kept = QItemSelection(self.selectionModel().selection()) if self.picking or e.modifiers() & Qt.ControlModifier else QItemSelection()
-        self.was_picking = self.picking
+        self.kept = QItemSelection(self.selectionModel().selection()) if e.modifiers() & Qt.ControlModifier else QItemSelection()
+        if e.button() == Qt.LeftButton and e.modifiers() == Qt.NoModifier and not self._can(self.indexAt(e.position().toPoint())):
+            self.clearSelection()                        # мимо снимка; пустые клетки в конце дня Qt за пустое место не считает
         super().mousePressEvent(e)
 
     def mouseMoveEvent(self, e):
@@ -239,8 +222,7 @@ class ShotsView(Sweep, QListView):
     """Галерея телефона: файлы — на телефоне, тащить отсюда нечего. Ряды с днём сверху выше остальных."""
 
     fitted = Signal(int)                  # сколько клеток в ряду
-    opened = Signal(object)               # щёлкнули, чтобы открыть
-    picked_mode = Signal()                # «Выбор» включили или выключили
+    opened = Signal(object)               # двойной щелчок или Enter
 
     def __init__(self):
         super().__init__()
@@ -270,7 +252,6 @@ class FilesGrid(Sweep, QListWidget):
     """Принятое картинками. Файлы можно тащить мышкой наружу: в папку, письмо, чат. Всегда копия, не перенос."""
 
     opened = Signal(object)
-    picked_mode = Signal()
 
     def __init__(self):
         super().__init__()
@@ -297,19 +278,8 @@ class FilesGrid(Sweep, QListWidget):
     def supportedDropActions(self):
         return Qt.CopyAction
 
-    def settle(self):
-        super().settle()
-        self.setDragEnabled(not self.by_hand)            # включили «Выбор» — мышь отмечает; иначе тащит файлы наружу
-
     def startDrag(self, _actions):
-        if self.selectedItems():
-            super().startDrag(Qt.CopyAction)
-            return
-        it = self.itemAt(self.start - QPoint(0, self.verticalScrollBar().value()))      # тянут неотмеченный — его одного
-        if it:
-            drag = QDrag(self)
-            drag.setMimeData(self.mimeData([it]))
-            drag.exec(Qt.CopyAction)
+        super().startDrag(Qt.CopyAction)
 
 
 class Cell(QStyledItemDelegate):
@@ -866,11 +836,9 @@ class PhonePage(QWidget):
         head.addWidget(self.count)
         self.chosen = U.label("", "muted")
         head.addWidget(self.chosen)
-        self.btn_none = U.clear_button(self.colors, lambda: self.grid.leave())
+        self.btn_none = U.clear_button(self.colors, lambda: self.grid.clearSelection())
         head.addWidget(self.btn_none)
         self.grid = FilesGrid()
-        self.btn_pick = U.pick_button(self.colors, self.grid)
-        head.addWidget(self.btn_pick)
         self.btn_all = U.icon_button(self.colors, "check", tr("Выделить все"), lambda: (self.grid.selectAll(), self.grid.setFocus()),
                                      tip=tr("Выделить все") + " (Ctrl+A)")
         head.addWidget(self.btn_all)
@@ -897,7 +865,6 @@ class PhonePage(QWidget):
         self.grid.itemSelectionChanged.connect(self._update_buttons)
         U.Deselect(self.grid)
         self.grid.opened.connect(lambda i: os.path.exists(i.data(PATH_ROLE)) and U.open_file(i.data(PATH_ROLE)))
-        self.grid.picked_mode.connect(self._update_buttons)
         bl.addWidget(self.grid, 1)
         self.stack.addWidget(box)
 
@@ -1489,9 +1456,7 @@ class PhonePage(QWidget):
         n, some = self.grid.count(), len(self.grid.selectedItems())
         self.count.setText(tr("Принято: {n} {files}", n=num(n), files=plural(n, "файл|файла|файлов", "file|files")))
         self.chosen.setText(tr("выбрано: {n}", n=num(some)) if some else "")
-        self.grid.settle()
-        self.btn_none.setVisible(self.grid.picking)
-        self.btn_pick.setVisible(bool(n) and not self.grid.picking)
+        self.btn_none.setVisible(some > 0)
         self.btn_all.setVisible(some < n)
         self.btn_do.setText(tr("Что сделать с выбранными") if some else tr("Что сделать со всеми"))
         self.btn_do.updateGeometry()

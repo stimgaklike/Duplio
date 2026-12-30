@@ -296,10 +296,8 @@ class Gallery(QWidget):
         head.addWidget(self.title)
         self.note = U.label("", "muted")
         head.addWidget(self.note)
-        self.btn_none = U.clear_button(self.colors, lambda: view.leave())
+        self.btn_none = U.clear_button(self.colors, lambda: view.clearSelection())
         head.addWidget(self.btn_none)
-        self.btn_pick = U.pick_button(self.colors, view)
-        head.addWidget(self.btn_pick)
         self.btn_all = U.icon_button(self.colors, "check", tr("Выделить все"), self.select_all, tip=tr("Выделить все") + " (Ctrl+A)")
         head.addWidget(self.btn_all)
         self.btn_cancel = GlyphButton(self.colors, "x", tr("Отменить"))
@@ -336,7 +334,6 @@ class Gallery(QWidget):
         view.customContextMenuRequested.connect(self._menu)
         view.opened.connect(lambda i: i.data(SHOT_ROLE) and self.open_outside(i.data(SHOT_ROLE)))
         view.selectionModel().selectionChanged.connect(lambda *_: self._sync())
-        view.picked_mode.connect(self._sync)
         view.fitted.connect(lambda _c: self._refit())
         U.Deselect(view)
         QShortcut(QKeySequence.Copy, view, lambda: self.copy(self.selected()), context=Qt.WidgetShortcut)
@@ -423,7 +420,7 @@ class Gallery(QWidget):
         self.cancel()                                    # «посмотреть» и перемены прежнему больше не нужны
         self.watch(False)
         self.set_online(False)
-        self.view.leave()
+        self.view.clearSelection()
         if self.phone:
             self.saved[self.phone] = self.all, self.access
         self.phone = phone
@@ -564,7 +561,7 @@ class Gallery(QWidget):
         if self.say({"do": "get", "ids": want}):
             self.asked |= set(want)
             log.info("Галерея телефона: забираю %d", len(want))
-            self.view.leave()
+            self.view.clearSelection()
         self._sync()
 
     def stop(self):
@@ -783,9 +780,7 @@ class Gallery(QWidget):
                           tr("забираю: {n}", n=num(len(self.asked))) if self.asked else
                           tr("{all} · видны не все", all=total) if self.access == 1 else
                           total if self._filter() != "all" else "")      # сколько всего — уже в столбце слева
-        self.view.settle()
-        self.btn_none.setVisible(self.view.picking and self.fetching is None)
-        self.btn_pick.setVisible(bool(n) and not self.view.picking)
+        self.btn_none.setVisible(bool(shots) and self.fetching is None)
         going = self.fetching is not None or bool(self.asked)
         self.btn_all.setVisible(bool(n) and len(shots) < n and not going)
         self.btn_cancel.setVisible(going)
@@ -796,7 +791,7 @@ class Gallery(QWidget):
         self.btn_look.setVisible(bool(self.all))
         for b in (self.btn_take, self.btn_trash):
             b.setVisible(bool(self.all))
-        pick = tr("Нажми «Выбор» и отметь снимки щелчком.")
+        pick = tr("Сначала выдели снимки: щелчком, с Ctrl или рамкой.")
         self.btn_take.setEnabled(bool(fresh) and self.online)
         U.why(self.btn_take, "" if self.btn_take.isEnabled() else tr("Телефон не на связи.") if not self.online else
               tr("Это уже на компьютере.") if shots else pick)
@@ -807,7 +802,7 @@ class Gallery(QWidget):
 
     def _fit_title(self):
         """Названию альбома — сколько осталось от остального; длинное — с многоточием."""
-        row = [self.note, self.btn_none, self.btn_pick, self.btn_all, self.btn_cancel, self.btn_filter, self.btn_look, self.btn_trash, self.btn_take, self.btn_more]
+        row = [self.note, self.btn_none, self.btn_all, self.btn_cancel, self.btn_filter, self.btn_look, self.btn_trash, self.btn_take, self.btn_more]
         room = self.width() - sum(x.sizeHint().width() + 8 for x in row if not x.isHidden()) - 16
         self.title.setText(self.title.fontMetrics().elidedText(self.name, Qt.ElideRight, max(60, min(320, room))))
         self.title.setToolTip(U.tip(self.name))

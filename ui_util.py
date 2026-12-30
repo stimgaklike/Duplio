@@ -369,11 +369,10 @@ class Deselect(QObject):
         if kind not in self.MINE:                        # при закрытии окна списка уже может не быть — чужих событий не трогаем
             return False
         view = self.view
-        picking = getattr(view, "picking", None)         # None — список без режима «Выбор»
-        if kind == QEvent.KeyPress and ev.key() == Qt.Key_Escape and (picking or self._chosen()):
-            view.clearSelection() if picking is None else view.leave()
+        if kind == QEvent.KeyPress and ev.key() == Qt.Key_Escape and self._chosen():
+            view.clearSelection()
             return True
-        if picking is not None:                          # там щелчком отмечают и снимают сам список; мимо — ничего не теряем
+        if hasattr(view, "opened"):                      # снимки ведут себя как в Проводнике: второй щелчок открывает, а не снимает
             return False
         if obj is not view.viewport():
             return False
@@ -509,11 +508,6 @@ def icon_button(colors, glyph, text, slot, name=None, tip=""):
     b.setAccessibleName(text)
     b.clicked.connect(lambda: slot())
     return b
-
-
-def pick_button(colors, view):
-    """«Выбор»: щелчок отмечает, а не открывает. Уйти — «×» или Esc."""
-    return icon_button(colors, "pick", tr("Выбор"), view.start_picking, tip=tr("Выбор: отмечай щелчком или проведи мышкой"))
 
 
 def clear_button(colors, slot):
