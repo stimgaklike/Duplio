@@ -1,6 +1,7 @@
 """Обновления: узнать последнюю версию на GitHub, скачать установщик, проверить его и запустить.
 
-Обращение одно — к открытому адресу выпусков репозитория; ничего о пользователе и его файлах не отправляется.
+Обращаемся только к выпускам репозитория; ничего о пользователе и его файлах не отправляется. Без подписи автора (signature.py)
+выпуск не предлагается: контрольную сумму отдаёт тот же GitHub, что и файл, и сама по себе она ничего не доказывает.
 """
 
 import glob
@@ -14,6 +15,8 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
+import signature
+from logs import log
 from version import REPO, VERSION
 
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
@@ -27,8 +30,13 @@ class Update:
     notes: str
     url: str
     size: int
-    sha256: str          # пусто, если GitHub не сообщил контрольную сумму
+    sha256: str
     page: str
+    sig: str = ""        # где лежит подпись; пусто — выпуск ещё не подписан
+
+
+class Forged(Exception):
+    """Подпись есть, но не наша: файл или сведения о нём подменили."""
 
 
 class Cancelled(Exception):
@@ -60,7 +68,8 @@ def from_release(data, current=VERSION):
     return Update(version=tag.lstrip("vV"), notes=(data.get("body") or "").strip(),
                   url=asset["browser_download_url"], size=int(asset.get("size") or 0),
                   sha256=digest.split(":", 1)[1].lower() if digest.startswith("sha256:") else "",
-                  page=data.get("html_url", ""))
+                  page=data.get("html_url", ""),
+                  sig=next((a["browser_download_url"] for a in data.get("assets", []) if a.get("name") == asset["name"] + ".sig"), ""))
 
 
 def notes_for(text, lang):
@@ -69,9 +78,26 @@ def notes_for(text, lang):
     return "\n\n".join(mine) or text
 
 
+def _get_text(url):
+    req = urllib.request.Request(url, headers={"User-Agent": f"Duplio/{VERSION}"})
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        return r.read(1000).decode("ascii", "replace")
+
+
+def signed(upd):
+    """Только подписанный выпуск. Подписи ещё нет (она появляется чуть позже файла) — None; чужая — Forged."""
+    if upd is None or not upd.sig or not upd.sha256:
+        if upd is not None:
+            log.info("Обновления: %s ещё не подписана", upd.version)
+        return None
+    if not signature.verify(signature.message(upd.version, upd.size, upd.sha256), _get_text(upd.sig)):
+        raise Forged(upd.version)
+    return upd
+
+
 def check(current=VERSION):
     try:
-        return from_release(_get_json(API), current)
+        return signed(from_release(_get_json(API), current))
     except urllib.error.HTTPError as e:
         if e.code == 404:           # выпусков ещё нет (или репозиторий закрыт) — значит, обновляться не на что
             return None
@@ -100,9 +126,9 @@ def download(upd, progress=None, cancel=None, folder=None):
                 done += len(block)
                 if progress:
                     progress(done, total)
-        if upd.size and done != upd.size:
+        if done != upd.size:
             raise IOError(f"size {done} != {upd.size}")
-        if upd.sha256 and h.hexdigest() != upd.sha256:
+        if h.hexdigest() != upd.sha256:
             raise ValueError("checksum")
         os.replace(part, dest)
         return dest
@@ -111,8 +137,11 @@ def download(upd, progress=None, cancel=None, folder=None):
             os.remove(part)
 
 
-def install(path):
-    """Запустить установщик тихо; он дождётся закрытия программы, обновит её и откроет снова."""
+def install(path, sha256):
+    """Запустить установщик тихо; он дождётся закрытия программы, обновит её и откроет снова. Файл мог полежать — сверяем ещё раз."""
+    with open(path, "rb") as f:
+        if hashlib.file_digest(f, "sha256").hexdigest() != sha256:
+            raise ValueError("checksum")
     subprocess.Popen([path, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1"], close_fds=True)
 
 

@@ -98,7 +98,13 @@ class UpdateDialog(U.Modal):
             if note and not U.ask_yes_no(self, text, yes=tr("Остановить и обновить"), no=tr("Позже")):
                 return
             log.info("Обновление: запускаю установщик %s", self.path)
-            updater.install(self.path)
+            try:
+                updater.install(self.path, self.upd.sha256)
+            except (OSError, ValueError) as e:
+                log.warning("Обновление: установщик не запустился: %s", e)
+                self.path = ""
+                self._failed(tr("Скачанный файл повреждён (не совпала контрольная сумма). Попробуй ещё раз."))
+                return
             self.win.quit_app(confirmed=True)
             return
         self.go.setEnabled(False)
@@ -347,6 +353,9 @@ class MainWindow(QMainWindow):
                 upd = updater.check()
                 log.info("Обновления: %s", f"доступна {upd.version}" if upd else "последняя версия")
                 self.upd_bridge.found.emit(upd)
+            except updater.Forged as e:
+                log.error("Обновления: подпись версии %s не наша", e)
+                self.upd_bridge.failed.emit(tr("Подпись новой версии не сошлась. Не ставь её и загляни сюда позже."))
             except Exception as e:
                 log.warning("Обновления: проверка не удалась: %s", e)
                 self.upd_bridge.failed.emit(str(e))

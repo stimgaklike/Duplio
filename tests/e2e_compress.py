@@ -316,7 +316,7 @@ check(w.busy_note() is not None and "не заменили" in w.busy_note()[1],
 # Обновление тоже закрывает программу: с незаменёнными копиями — сначала вопрос; «Позже» — установщик не запускается.
 import updater  # noqa: E402
 installed = []
-updater.install = lambda path: installed.append(path)
+updater.install = lambda path, sha: installed.append(path)
 ui_util.ask_yes_no = lambda parent, text, **k: answers.append(("yesno", text)) and False
 upd = app.UpdateDialog(w, updater.Update("9.9.9", "", "file:///x", 1, "", ""))
 upd.path = "x.exe"

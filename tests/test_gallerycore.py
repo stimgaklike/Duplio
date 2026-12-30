@@ -204,5 +204,17 @@ class Loans(unittest.TestCase):
         self.assertEqual((os.path.exists(first), bool(self.loans.ready(self.s[1]))), (False, True))
 
 
+class OnlyMedia(unittest.TestCase):
+    def test_programs_do_not_pretend_to_be_photos(self):
+        def seen(name):
+            got = g.shot([1, 0, 1, 1, 1, name, 0, "Camera"])
+            return got and got.name
+        for name in ("a.jpg.exe", "a.bat", ".exe", "a.jpg.", "a.lnk", "a.svg", "a.html", "a.jpg.scr ", "фото\u202egpj.exe"):
+            self.assertIn(seen(name), (None, "a.jpg"), name)
+        for name in ("a.JPG", "b.heic", "c.mp4", "d.dng", "e.webp", "IMG_0001"):
+            self.assertEqual(seen(name), name)
+        self.assertEqual(seen("фото\u202e4pm.jpg"), "фото4pm.jpg", "знак «пиши наоборот» убран")
+
+
 if __name__ == "__main__":
     unittest.main()

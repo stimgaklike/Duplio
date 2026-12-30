@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import signature  # noqa: E402
 import updater  # noqa: E402
 
 
@@ -49,6 +50,41 @@ class Notes(unittest.TestCase):
     def test_one_language_is_shown_to_all(self):
         for text in ("Что нового", "What's new", ""):
             self.assertEqual([updater.notes_for(text, x) for x in ("ru", "en")], [text, text])
+
+
+class Signed(unittest.TestCase):
+    """Без подписи автора обновление не предлагается, с чужой — ошибка."""
+
+    def setUp(self):
+        self.key, self.sha = signature.new_key(), "ab" * 32
+        for mod, name in ((signature, "KEYS"), (updater, "_get_json"), (updater, "_get_text")):
+            self.addCleanup(setattr, mod, name, getattr(mod, name))
+        signature.KEYS = (self.key[:64].hex(),)
+        self.text = signature.sign(self.key, signature.message("2.0.0", 10, self.sha))
+        updater._get_text = lambda url: self.text if url == "https://example/x.exe.sig" else ""
+        self.assets = [{"name": "Duplio-Setup-2.0.0.exe", "browser_download_url": "https://example/x.exe", "size": 10, "digest": "sha256:" + self.sha},
+                       {"name": "Duplio-Setup-2.0.0.exe.sig", "browser_download_url": "https://example/x.exe.sig"}]
+        updater._get_json = lambda url: release("v2.0.0", assets=self.assets)
+
+    def test_signed_is_offered(self):
+        self.assertEqual(updater.check("1.0.0").sha256, self.sha)
+
+    def test_not_signed_yet(self):
+        del self.assets[1]
+        self.assertIsNone(updater.check("1.0.0"))
+
+    def test_forged(self):
+        for spoil in (lambda: self.assets[0].update(digest="sha256:" + "cd" * 32), lambda: self.assets[0].update(size=11),
+                      lambda: setattr(self, "text", signature.sign(signature.new_key(), signature.message("2.0.0", 10, self.sha))),
+                      lambda: setattr(updater, "_get_json", lambda url: release("v3.0.0", assets=[dict(a, name=a["name"].replace("2.0.0", "3.0.0")) for a in self.assets]))):
+            self.setUp()
+            spoil()
+            with self.assertRaises(updater.Forged):
+                updater.check("1.0.0")
+
+    def test_no_digest_no_update(self):
+        del self.assets[0]["digest"]
+        self.assertIsNone(updater.check("1.0.0"))
 
 
 class Check(unittest.TestCase):
@@ -111,6 +147,19 @@ class Download(unittest.TestCase):
         with self.assertRaises(IOError):
             updater.download(self.upd(size=123), folder=self.out)
         self.assertEqual(os.listdir(self.out), [])
+
+    def test_swapped_before_install(self):
+        """Скачанный файл полежал, и его подменили — не запускаем."""
+        started = []
+        self.addCleanup(setattr, updater.subprocess, "Popen", updater.subprocess.Popen)
+        updater.subprocess.Popen = lambda cmd, **kw: started.append(cmd[0])
+        p, sha = updater.download(self.upd(), folder=self.out), hashlib.sha256(self.data).hexdigest()
+        updater.install(p, sha)
+        with open(p, "ab") as f:
+            f.write(b"1")
+        with self.assertRaises(ValueError):
+            updater.install(p, sha)
+        self.assertEqual(started, [p])
 
     def test_cancel(self):
         ev = threading.Event()

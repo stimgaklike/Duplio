@@ -562,6 +562,7 @@ EN = {
     "Обновление скачано. Программа закроется, установит новую версию и откроется снова.":
         "The update is downloaded. The app will close, install the new version and reopen.",
     "Установить и перезапустить": "Install and restart",
+    "Подпись новой версии не сошлась. Не ставь её и загляни сюда позже.": "The new version's signature doesn't match. Don't install it and check back later.",
     "Не удалось скачать обновление: {err}": "Couldn't download the update: {err}",
     "Скачанный файл повреждён (не совпала контрольная сумма). Попробуй ещё раз.":
         "The downloaded file is damaged (checksum mismatch). Please try again.",

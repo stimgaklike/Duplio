@@ -18,6 +18,7 @@
 /out — файлы, которые человек на компьютере выбрал для телефона; /live — постоянная связь (livecore.py).
 """
 
+import collections
 import ctypes
 import hashlib
 import hmac
@@ -59,6 +60,8 @@ SLEPT = 30                       # поток ответов молчал сто
 KEY_LIFE = 15 * 60               # столько секунд годен ключ из QR-кода; дальше на экране новый
 ASK_LIFE = 120                   # столько ждём, пока человек сверит код на обоих экранах
 ASK_SILENT = 12                  # телефон перестал спрашивать — ушёл
+GUESTS, GUESTS_IP = 64, 16       # незнакомых соединений одновременно: всего и с одного адреса
+GUEST_LIFE = 15                  # столько секунд незнакомый может молчать или тянуть
 AWAKE_EVERY = 20                 # так часто напоминаем Windows, что компьютер занят
 
 
@@ -106,6 +109,7 @@ def kind_folder(name, lang="ru"):
 
 def clean_name(name):
     """Имя с телефона → имя, которое Windows примет, и точно в нашей папке."""
+    name = re.sub("[\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", name)       # знаки «пиши наоборот»: «фотоgpj.exe» выглядело бы как jpg
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", re.split(r"[/\\]", name)[-1]).rstrip(". ") or "файл"
     stem, ext = os.path.splitext(name)
     if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)", stem.split(".")[0].strip()):
@@ -227,6 +231,54 @@ class _Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
     allow_reuse_address = False          # в Windows иначе на занятый порт сели бы двое
     request_queue_size = 32
+
+    def __init__(self, *a):
+        self.guests, self.door = {}, threading.Lock()    # соединение → [адрес, чем закрыть, когда пришёл]: кто ещё не показал ключ или код
+        super().__init__(*a)
+
+    def process_request(self, request, client_address):
+        """Незнакомых — не больше предела: переполнилось — закрываем самого давнего у того, у кого их больше всех. Свой телефон пройдёт и в толпе."""
+        ip, out = client_address[0], None
+        with self.door:
+            count = collections.Counter(g[0] for g in self.guests.values())
+            if count[ip] >= GUESTS_IP or len(self.guests) >= GUESTS:
+                loud = ip if count[ip] >= GUESTS_IP else count.most_common(1)[0][0]
+                out = self.guests.pop(min((r for r, g in self.guests.items() if g[0] == loud), key=lambda r: self.guests[r][2]))
+            self.guests[request] = [ip, request, time.monotonic()]
+        self._close([out] if out else [])
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.known(request)
+
+    def known(self, request):
+        """Показал ключ телефона или код страницы — дальше сколько нужно; или уже ушёл."""
+        with self.door:
+            self.guests.pop(request, None)
+
+    def now_as(self, request, sock):
+        """Соединение обернулось в TLS: закрывать теперь его."""
+        with self.door:
+            if request in self.guests:
+                self.guests[request][1] = sock
+
+    def service_actions(self):
+        """Раз в 0,3 с: засидевшихся — за дверь."""
+        with self.door:
+            old = [r for r, g in self.guests.items() if time.monotonic() - g[2] > GUEST_LIFE]
+            old = [self.guests.pop(r) for r in old]
+        self._close(old)
+
+    @staticmethod
+    def _close(guests):
+        for g in guests:
+            try:
+                socket.socket.shutdown(g[1], socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def handle_error(self, request, client_address):
         """Обрыв связи — дело обычное; всё остальное — наша ошибка, и в журнале она должна быть."""
@@ -640,10 +692,11 @@ def _handler(rc):
 
         def setup(self):
             """TLS или обычный HTTP — видно по первому байту. Рукопожатие — здесь, в своём потоке."""
-            self.app, self.phone = False, ""
+            self.app, self.phone, self.guest = False, "", self.request
             self.request.settimeout(HELLO)
             if rc._tls and self.request.recv(1, socket.MSG_PEEK) == b"\x16":
                 self.request, self.app = rc._tls.wrap_socket(self.request, server_side=True), True
+            self.server.now_as(self.guest, self.request)
             super().setup()
             with rc._lock:
                 rc._socks.add(self.connection)
@@ -658,6 +711,14 @@ def _handler(rc):
                 except OSError:
                     pass
                 self.connection.close()
+
+        def parse_request(self):
+            """Заголовки пришли: свой — больше не под присмотром."""
+            ok = super().parse_request()
+            if ok and (rc.knows(self.headers.get("X-Duplio")) if self.app else bool(rc.token) and
+                       hmac.compare_digest(self.path[1:len(rc.token) + 1].encode("latin-1", "replace"), rc.token.encode())):
+                self.server.known(self.guest)
+            return ok
 
         def log_message(self, *a):
             pass

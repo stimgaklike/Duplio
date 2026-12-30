@@ -681,6 +681,63 @@ class Link(Base):
         self.assertNotEqual(securecore.identity(path)[1], first)
         self.assertEqual(os.listdir(os.path.dirname(path)), ["k.pem"])
 
+    def crowd(self, n):
+        out = []
+        for _ in range(n):
+            c = socket.create_connection(("127.0.0.1", self.rc.port), 5)
+            self.addCleanup(c.close)
+            out.append(c)
+        return out
+
+    def closed(self, socks):
+        """Сколько из них компьютер уже закрыл."""
+        n = 0
+        for c in socks:
+            c.settimeout(0.01)
+            try:
+                n += c.recv(1) == b""
+            except TimeoutError:
+                pass
+            except OSError:
+                n += 1
+        return n
+
+    def test_crowd_of_strangers(self):
+        """Молчаливых незнакомых — не больше предела, а свой телефон проходит и сквозь толпу."""
+        socks = self.crowd(phonecore.GUESTS_IP * 3)
+        time.sleep(0.5)
+        self.assertLessEqual(len(self.rc._server.guests), phonecore.GUESTS_IP)
+        self.assertEqual(self.closed(socks), phonecore.GUESTS_IP * 2, "лишние закрыты, самые давние")
+        for _ in range(5):
+            self.assertEqual(self.ask("GET", "/app/info")[0], 200)
+
+    def test_strangers_do_not_stay(self):
+        self.addCleanup(setattr, phonecore, "GUEST_LIFE", phonecore.GUEST_LIFE)
+        phonecore.GUEST_LIFE = 1
+        slow = self.crowd(3)
+        slow[0].sendall(b"GET / HTTP/1.1\r\n")                                 # и тот, кто тянет заголовки по байту
+        end = time.monotonic() + 6
+        while time.monotonic() < end and self.rc._server.guests:
+            try:
+                slow[0].sendall(b"X")
+            except OSError:
+                pass
+            time.sleep(0.2)
+        self.assertEqual((len(self.rc._server.guests), self.closed(slow[1:])), (0, 2))
+
+    def test_own_phone_takes_its_time(self):
+        """Свой телефон шлёт файл дольше, чем терпят незнакомого, и предел его не касается."""
+        self.addCleanup(setattr, phonecore, "GUEST_LIFE", phonecore.GUEST_LIFE)
+        phonecore.GUEST_LIFE = 0.5
+        s = self.half(size=2000, sent=1000)
+        time.sleep(1.5)
+        self.assertEqual(len(self.rc._server.guests), 0)
+        s.sendall(b"0" * 1000)
+        end = time.monotonic() + 5
+        while time.monotonic() < end and not [f for f in self.files() if not f.endswith(".part")]:
+            time.sleep(0.05)
+        self.assertTrue([f for f in self.files() if not f.endswith(".part")], "дошёл целиком")
+
     def test_silent_guest_does_not_block_others(self):
         with socket.create_connection(("127.0.0.1", self.rc.port)):            # подключился и молчит
             t = time.time()

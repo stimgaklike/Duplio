@@ -15,10 +15,12 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 
+import dupcore
 import phonecore
 
 KEEP = 96 << 20                  # столько байт мелких картинок держим
 ITEMS_MAX = 200_000
+MEDIA = set(dupcore.IMAGE_EXT) | set(dupcore.VIDEO_EXT) | {".jxl", ".jp2", ".mpo", ".heics", ".heifs", ".pef", ".srw", ".rwl", ".wbmp", ".ogv", ".asf", ".m2v", ".f4v"}
 BATCH = 12                       # картинок в одной просьбе: первые видны сразу
 FLYING = 5                       # просьб одновременно
 WAIT = 15.0                      # столько секунд ждём картинку, потом просим снова
@@ -39,12 +41,15 @@ class Shot:
 
 
 def shot(row):
-    """Строка списка с телефона → Shot или None. Телефону не верим: числа, имя без пути."""
+    """Строка списка с телефона → Shot или None. Телефону не верим: числа, имя без пути, только фото и видео — щелчок открывает файл в Windows,
+    и «снимок.jpg.exe» запустился бы. Имя совсем без расширения безвредно: Windows спросит, чем открыть."""
     try:
         i, video, when, size, mtime, name, dur, *rest = row
         s = Shot(int(i), bool(video), int(when), int(size), int(mtime), phonecore.clean_name(str(name)), int(dur),
                  "".join(ch for ch in str(rest[0]) if ch.isprintable())[:80] if rest and rest[0] else "")
     except (TypeError, ValueError, OverflowError):
+        return None
+    if "." in s.name and "." + s.name.rpartition(".")[2].lower() not in MEDIA:      # не splitext: у «.exe» расширения для него нет, а для Windows есть
         return None
     return s if 0 < s.id < 2 ** 63 and s.size >= 0 and 0 <= s.when < 2 ** 53 and 0 <= s.mtime < 2 ** 53 and s.dur >= 0 else None
 
