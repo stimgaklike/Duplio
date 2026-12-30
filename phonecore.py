@@ -56,6 +56,9 @@ CLOUD = 0x1000 | 0x40000 | 0x400000      # файл только в облаке
 CALLS = (0, 2, 10, 60)           # включились — зовём телефоны, которые держат связь: на этих секундах, потом раз в CALL_EVERY
 CALL_EVERY = 300
 SLEPT = 30                       # поток ответов молчал столько секунд — компьютер спал: зовём, как при включении
+KEY_LIFE = 15 * 60               # столько секунд годен ключ из QR-кода; дальше на экране новый
+ASK_LIFE = 120                   # столько ждём, пока человек сверит код на обоих экранах
+ASK_SILENT = 12                  # телефон перестал спрашивать — ушёл
 AWAKE_EVERY = 20                 # так часто напоминаем Windows, что компьютер занят
 
 
@@ -82,6 +85,17 @@ def new_token():
 def new_key():
     """Одноразовый ключ подключения: 96 бит."""
     return secrets.token_urlsafe(12)
+
+
+def commit(r):
+    """Обещание: число r уже выбрано. Само r телефон узнает позже — подогнать код под чужой после этого нельзя."""
+    return securecore.seal("commit", r)
+
+
+def pair_code(r, phone, nonce, cert):
+    """Шесть цифр, одинаковых на обоих экранах, только если между ними никого: сертификат видели один и тот же."""
+    n = int(securecore.seal(r, f"code {phone} {nonce} {cert}")[:12], 16) % 1_000_000
+    return f"{n // 1000:03} {n % 1000:03}"
 
 
 def kind_folder(name, lang="ru"):
@@ -228,7 +242,10 @@ class Receiver:
         self.folder = folder             # менять можно на ходу: следующий файл — уже туда
         self.page, self.apk, self.lang = page, apk, lang
         self.token = ""                  # код страницы в адресе
-        self.key = ""                    # одноразовый ключ подключения; подключился телефон — новый
+        self.key = ""                    # одноразовый ключ подключения; телефон попросился — уже новый
+        self._r, self._key_at = "", 0.0  # тайна для кода сверки, своя у каждого ключа; когда ключ сделан
+        self._ask = None                 # телефон, который ждёт ответа человека: {"id", "name", "code", …}
+        self.on_ask = lambda: None       # попросился телефон — показать вопрос (asking)
         self.secret = secret             # файл с ключом и сертификатом; None — только страница
         self.cert = ""
         self.phones = []                 # подключённые: [{"id", "name", "secret", "added"}]
@@ -281,7 +298,8 @@ class Receiver:
         self.stop()
         if self.secret and self._tls is None:
             self._tls, self.cert = securecore.identity(self.secret)
-        self.key = self.key or new_key()
+        if not self.key or self.key_old():
+            self.new_key()
         for p in range(port, port + PORT_TRIES) if port else (0,):
             try:
                 server = _Server((ip, p), _handler(self))
@@ -410,26 +428,74 @@ class Receiver:
         mine = self._secret_of(phone)
         return phone if mine and hmac.compare_digest(mine.encode(), key.encode("latin-1", "replace")) else ""
 
+    def new_key(self):
+        self.key, self._r, self._key_at = new_key(), secrets.token_hex(16), time.monotonic()
+
+    def key_old(self):
+        return time.monotonic() - self._key_at > KEY_LIFE
+
+    def asking(self):
+        """(имя, код) телефона, который ждёт ответа на компьютере, или None: уже ответили, он ушёл или вышло время."""
+        with self._lock:
+            a, now = self._ask, time.monotonic()
+            return (a["name"], a["code"]) if a and a["yes"] is None and now - a["at"] < ASK_LIFE and now - a["seen"] < ASK_SILENT else None
+
+    def answer(self, yes):
+        """Человек на компьютере сверил код и ответил."""
+        with self._lock:
+            if self._ask and self._ask["yes"] is None:
+                self._ask["yes"] = bool(yes)
+
+    def _wait(self, ask, phone, nonce):
+        """Телефон спрашивает, что ответили: wait — ещё думают, no — отказ, yes — вот ключ. ok — на телефоне код тоже подтвердили:
+        без этого не подключаем. Ответ мог потеряться — на тот же вопрос ответим ещё раз."""
+        with self._lock:
+            a, now = self._ask, time.monotonic()
+            if not a or a["id"] != phone or a["nonce"] != nonce or now - a["at"] > ASK_LIFE or \
+                    not securecore.sealed(a["key"], f"wait {phone} {nonce} {int(ask.get('ok') is True)} {self.cert}", ask["m"]):
+                return None
+            a["seen"] = now
+            if ask.get("stop") is True or a["yes"] is False:
+                self._ask = None
+                return {"state": "no"}
+            if not a["yes"] or ask.get("ok") is not True:
+                return {"state": "wait"}
+            first, mine = not a["secret"], a["secret"] or secrets.token_hex(32)
+            if first:                                    # тот же телефон — на место прежнего
+                a["secret"] = mine
+                self.phones = [p for p in self.phones if p["id"] != phone] + [
+                    {"id": phone, "name": a["name"], "secret": mine, "added": int(time.time())}]
+        if first:
+            log.info("С телефона: подключён новый телефон, всего %d", len(self.phones))
+            self.on_pair()
+        return {"state": "yes", "name": socket.gethostname(), "pc": pc_id(), "secret": mine,
+                "m": securecore.seal(a["key"], f"pc {phone} {nonce} {mine} {self.cert}")}
+
     def pair(self, ask):
-        """Телефон с ключом из QR-кода: проверить и ответить так же; join — ещё и подключить. Не сошлось — None."""
+        """Телефон с ключом из QR-кода. Сначала спрашивает имя (join нет), потом просится (join): ключ при этом сгорает, а на обоих
+        экранах появляется код. Подключаем, только когда его подтвердили и там и тут (_wait). Не сошлось — None."""
         phone, nonce, name = str(ask["id"]), str(ask["n"]), str(ask.get("name", ""))
         if not PHONE.fullmatch(phone) or not re.fullmatch(r"[0-9a-f]{32}", nonce):
             return None
+        if ask.get("wait") is True:
+            return self._wait(ask, phone, nonce)
         join, name = ask.get("join") is True, re.sub(r"[\x00-\x1f]", " ", name).strip()[:40] or "?"
         with self._lock:
-            key = self.key
-            if not securecore.sealed(key, f"phone {phone} {nonce} {int(join)} {self.cert}", ask["m"]):
+            key, r = self.key, self._r
+            if self.key_old() or not securecore.sealed(key, f"phone {phone} {nonce} {int(join)} {self.cert}", ask["m"]):
                 return None
-            mine = secrets.token_hex(32) if join else ""
-            if join:                                     # ключ одноразовый; тот же телефон — на место прежнего
-                self.key = new_key()
-                self.phones = [p for p in self.phones if p["id"] != phone] + [
-                    {"id": phone, "name": name, "secret": mine, "added": int(time.time())}]
+            if join:
+                if ask.get("v") != 2:                    # приложение до 0.8.22 код не показывает — не подключаем вслепую
+                    return {"old": True}
+                self.new_key()
+                now = time.monotonic()
+                self._ask = {"id": phone, "name": re.sub(r"[\ud800-\udfff]", "?", name), "nonce": nonce, "key": key, "at": now, "seen": now,
+                             "yes": None, "secret": "", "code": pair_code(r, phone, nonce, self.cert)}
         if join:
-            log.info("С телефона: подключён новый телефон, всего %d", len(self.phones))
-            self.on_pair()
-        return {"name": socket.gethostname(), "pc": pc_id(), "secret": mine,
-                "m": securecore.seal(key, f"pc {phone} {nonce} {mine} {self.cert}")}
+            self.on_ask()
+            return {"r": r}
+        return {"name": socket.gethostname(), "pc": pc_id(), "secret": "", "c": commit(r),
+                "m": securecore.seal(key, f"pc {phone} {nonce}  {self.cert}")}
 
     def unpair(self, phone=None):
         """Отключить телефон, без номера — все."""
@@ -725,7 +791,7 @@ def _handler(rc):
                     got = rc.pair(data)
                     if got is None:
                         rc._note(self.client_address[0], "подключается, но ключ из QR-кода не тот")
-                    self._reply(200 if got else 404, json.dumps(got or {}).encode(), "application/json")
+                    self._reply(404 if not got else 409 if "old" in got else 200, json.dumps(got or {}).encode(), "application/json")
                     return
                 if self._is("/bye"):
                     rc.unpair(rc.knows(self.headers.get("X-Duplio")))

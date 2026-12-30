@@ -245,8 +245,12 @@ def free_space(path):
 # ---------------------------------------------------------------- проверка: пиксели и SSIM
 
 def _decode(path):
-    from PySide6.QtGui import QImage, QImageReader
-    r = QImageReader(path)
+    from PySide6.QtGui import QImage
+
+    import pictures
+    r = pictures.reader(path)
+    if r is None:
+        return QImage()
     r.setAutoTransform(False)            # сравниваем данные файла, а не то, как его повернёт просмотрщик
     img = r.read()
     return img if not img.isNull() else QImage()

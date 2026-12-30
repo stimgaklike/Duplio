@@ -528,6 +528,21 @@ class PhoneBridge(QObject):
     taken = Signal()
     paired = Signal()
     linked = Signal(str)
+    ask = Signal()                        # телефон просится — сверить код
+
+
+class PairDialog(U.Modal):
+    """Телефон просится: код должен быть таким же на его экране. Enter — «Отмена»: подключать не глядя нельзя."""
+
+    def __init__(self, parent, name, code):
+        super().__init__(parent, "ask", tr("Подключить «{name}»?", name=name),
+                         [tr("Такой же код должен быть на телефоне. Другой код или телефон не твой — нажми «Отмена»."),
+                          "⚠ " + tr("Подключённый телефон сможет присылать сюда файлы.")])
+        self.code = U.label(code, "pairCode")
+        self.code.setAlignment(Qt.AlignCenter)
+        self.col.insertWidget(1, self.code)
+        self.button(tr("Отмена"), False, default=True)
+        self.button(tr("Код совпадает"), True, "accent")
 
 
 class PhonePage(QWidget):
@@ -557,6 +572,9 @@ class PhonePage(QWidget):
         self.bridge.taken.connect(self._taken)
         self.bridge.paired.connect(self._paired)
         self.rc.on_pair = self.bridge.paired.emit
+        self.pairing = None               # открытое окно «Подключить …?»
+        self.bridge.ask.connect(self._ask_pair, Qt.QueuedConnection)
+        self.rc.on_ask = self.bridge.ask.emit
         self.view = "files"               # что справа: принятое (files) или галерея телефона (gallery)
         self.bridge.linked.connect(self._linked)
         self.rc.live.on_change = self.bridge.linked.emit
@@ -1055,6 +1073,25 @@ class PhonePage(QWidget):
         if new and not self.busy:
             self.step_text.setText(tr("Телефон подключён"))
 
+    def _ask_pair(self):
+        """Окно с кодом. Телефон ушёл или вышло время — закроется само (_tick)."""
+        if self.pairing is not None:                     # попросился другой: прежний вопрос уже ни о чём
+            self.pairing.finish(None)
+            QTimer.singleShot(0, self._ask_pair)
+            return
+        got = self.rc.asking()
+        self._show_code()                                # ключ сгорел — на экране новый
+        if not got:
+            return
+        top = self.window()
+        if (not top.isVisible() or top.isMinimized()) and hasattr(top, "bring_back"):
+            top.bring_back()
+        self.pairing = PairDialog(self, *got)
+        yes = self.pairing.ask()
+        self.pairing = None
+        if self.rc.asking() == got:                      # не чужой вопрос, появившийся следом
+            self.rc.answer(yes is True)
+
     def link(self):
         """Показать QR-код, чтобы подключить ещё телефон, — и обратно."""
         self.linking = not self.linking
@@ -1094,6 +1131,7 @@ class PhonePage(QWidget):
     def _drop_all(self):
         self._save("phone_token", phonecore.new_token())
         self.rc.unpair()
+        self.rc.answer(False)
         self.rc.key = ""                              # и снятый кем-то QR-код больше не годится
         self.rc.clear_out()                           # новый телефон чужих файлов не увидит
         self.rc.stop()
@@ -1103,6 +1141,8 @@ class PhonePage(QWidget):
         """Выход из программы: порт отпустить, недопринятое убрать."""
         self.net.stop()
         self.ticker.stop()
+        if self.pairing is not None:
+            self.pairing.finish(None)
         self.gallery.cancel()
         self.rc.live.on_change = lambda _phone: None     # связь рвётся уже после окна — говорить некому
         self.rc.stop()
@@ -1289,6 +1329,11 @@ class PhonePage(QWidget):
     def _tick(self):
         done, total, size, going = self.rc.state()
         self._watch()
+        if self.pairing is not None and self.rc.asking() is None:
+            self.pairing.finish(None)
+        if self.rc.key_old():
+            self.rc.new_key()
+            self._show_code()
         end = self.rc.take_finished()                 # до _flush: всё принятое к этому моменту уже в self.new
         self._flush()
         if end:

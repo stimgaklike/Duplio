@@ -7,7 +7,7 @@ import threading
 import time
 
 from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QImageReader, QKeySequence, QPainter, QPainterPath, QShortcut
+from PySide6.QtGui import QColor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QDialog, QFileDialog, QFrame,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QProgressBar, QPushButton,
                                QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTreeWidget, QTreeWidgetItem,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QDialog, QFileDi
 import compcore
 import dupcore
 import i18n
+import pictures
 import start_page
 import ui_util as U
 from dups_page import RowTint, StepClock, _problems_text
@@ -131,7 +132,9 @@ def video_frame(path, at, box=None):
 
 
 def image(path, box=None):
-    reader = QImageReader(path)
+    reader = pictures.reader(path)
+    if reader is None:
+        return QImage()
     reader.setAutoTransform(True)              # поворот по EXIF, как снимал телефон
     size = reader.size()
     if box and size.isValid():

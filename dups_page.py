@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 
 from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import (QBrush, QColor, QFont, QImageReader, QKeySequence, QPainter, QPainterPath, QPixmap,
+from PySide6.QtGui import (QBrush, QColor, QFont, QKeySequence, QPainter, QPainterPath, QPixmap,
                            QShortcut)
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDialog, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView, QMenu, QProgressBar, QPushButton, QScrollArea,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDial
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import dupcore
+import pictures
 import start_page
 import ui_util as U
 from glyphs import GlyphButton
@@ -354,8 +355,7 @@ class QuickLook(QDialog):
         self._show_image(m)
 
     def _show_image(self, m):
-        if m.is_image:
-            reader = QImageReader(m.path)
+        if m.is_image and (reader := pictures.reader(m.path)) is not None:
             reader.setAutoTransform(True)
             box = self.view.size() - QSize(16, 16)
             size = reader.size()

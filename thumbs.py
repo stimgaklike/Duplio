@@ -7,10 +7,11 @@ import os
 from collections import OrderedDict
 
 from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
-from PySide6.QtGui import QIcon, QImage, QImageReader, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QIcon, QImage, QPainter, QPainterPath, QPixmap
 from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
 
 import dupcore
+import pictures
 
 CACHE_LIMIT = 300
 
@@ -21,7 +22,10 @@ class _ImageJob(QRunnable):
         self.path, self.box, self.done = path, box, done
 
     def run(self):
-        reader = QImageReader(self.path)
+        reader = pictures.reader(self.path)
+        if reader is None:
+            self.done(self.path, QImage())
+            return
         reader.setAutoTransform(True)          # поворот по EXIF, как снимал телефон
         size = reader.size()
         if size.isValid():

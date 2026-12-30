@@ -30,6 +30,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton  # no
 
 qapp = QApplication(sys.argv)
 
+from PySide6.QtCore import QTimer  # noqa: E402
 import app  # noqa: E402
 import e2e_isolate  # noqa: E402,F401  — рабочие папки всех вкладок временные
 import phone_page  # noqa: E402
@@ -103,16 +104,35 @@ def tls():
     return http.client.HTTPSConnection(d.rc.ip, d.rc.port, timeout=20, context=ctx)
 
 
-def link(phone="00112233445566ff", name="Galaxy S24 Ultra"):
-    """Телефон отсканировал код с экрана — ровно то, что в нём написано."""
-    c, n, key = tls(), "0f" * 16, d.address.text().split("#")[1]
-    c.request("POST", "/pair", json.dumps({"id": phone, "n": n, "name": name, "join": True,
-                                           "m": securecore.seal(key, f"phone {phone} {n} 1 {d.rc.cert}")}))
+def pair_ask(key, phone, name, text, **more):
+    c, n = tls(), "0f" * 16
+    c.request("POST", "/pair", json.dumps({"id": phone, "n": n, "name": name, "v": 2, "m": securecore.seal(key, f"{text} {d.rc.cert}")} | more))
     r = c.getresponse()
     got = json.loads(r.read())
     c.close()
+    return r.status, got
+
+
+def link(phone="00112233445566ff", name="Galaxy S24 Ultra", yes=True, look=lambda dlg: None):
+    """Телефон отсканировал код с экрана — ровно то, что в нём написано; человек сверил шесть цифр и ответил."""
+    n, key = "0f" * 16, d.address.text().split("#")[1]
+    code, got = pair_ask(key, phone, name, f"phone {phone} {n} 1", join=True)
+    shown = []
+
+    def press():
+        if d.pairing is None or not d.pairing.isVisible():
+            QTimer.singleShot(30, press)
+            return
+        shown.append(d.pairing.code.text())
+        look(d.pairing)
+        next(b for b in d.pairing.findChildren(QPushButton) if b.text() == ("Код совпадает" if yes else "Отмена")).click()
+    QTimer.singleShot(30, press)
+    wait(lambda: shown and d.pairing is None)
+    if shown != [phonecore.pair_code(got["r"], phone, n, d.rc.cert)]:
+        return 0
+    code, got = pair_ask(key, phone, name, f"wait {phone} {n} 1", wait=True, ok=True)
     linked["X-Duplio"] = phone + "." + got.get("secret", "")
-    return r.status
+    return code if got.get("state") == ("yes" if yes else "no") else 0
 
 
 def put(name, body, batch, total):
@@ -187,7 +207,16 @@ check(not d.btn_phones.isVisible(), "телефонов ещё нет — и с�
 check(d.stack.currentIndex() == 0 and d.qr.isVisible() and not d.btn_on.isVisible(), "телефона нет — на экране код")
 check(not problems(), f"раскладка с QR-кодом {problems()}")
 shot("phone_2_qr.png")
-check(link() == 200 and wait(lambda: d.btn_phones.isVisible()), "телефон подключился по коду с экрана")
+def look_(dlg):
+    pump(0.2)
+    check(dlg.title.text() == "Подключить «Galaxy S24 Ultra»?" and dlg.code.font().pixelSize() == 38, f"вопрос с именем и крупным кодом: {dlg.code.text()}")
+    check(next(b for b in dlg.findChildren(QPushButton) if b.isDefault()).text() == "Отмена", "Enter не подключает")
+    dlg.grab().save(os.path.join(shots, "phone_2_pair.png"))
+
+
+old_key = d.rc.key
+check(link(yes=False) == 200 and not d.rc.phones and d.rc.key != old_key, "«Отмена» — телефона нет, а ключ в коде уже новый")
+check(link(look=look_) == 200 and wait(lambda: d.btn_phones.isVisible()), "код сверили — телефон подключился")
 check(d.btn_phones.text() == "Galaxy S24 Ultra" and d.btn_send.isVisible() and d.side.isVisible(), "слева — имя телефона, можно отправлять ему")
 check(d.stack.currentIndex() == 2 and d.idle.isVisible() and not d.qr.isVisible(), "код больше не нужен — вместо него подсказка")
 check(not problems(), f"раскладка с подключённым телефоном {problems()}")

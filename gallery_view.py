@@ -8,13 +8,14 @@ import threading
 import time
 
 from PySide6.QtCore import QAbstractListModel, QItemSelection, QItemSelectionModel, QModelIndex, QMimeData, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import (QColor, QFont, QGuiApplication, QImage, QImageReader, QKeySequence, QPainter, QPainterPath, QShortcut, QStandardItem,
+from PySide6.QtGui import (QColor, QFont, QGuiApplication, QImage, QKeySequence, QPainter, QPainterPath, QShortcut, QStandardItem,
                            QStandardItemModel)
 from PySide6.QtWidgets import (QHBoxLayout, QListView, QMenu, QProgressBar, QPushButton, QSizePolicy, QStackedWidget, QStyle,
                                QStyledItemDelegate, QVBoxLayout, QWidget)
 
 import dupcore
 import gallerycore
+import pictures
 import streamcore
 import ui_util as U
 from glyphs import GlyphButton, pixmap
@@ -59,8 +60,8 @@ def to_clipboard(paths):
     """Файлы — в буфер обмена; один снимок — ещё и самой картинкой: её берут и те, кто файлы вставлять не умеет."""
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile(p) for p in paths])
-    if len(paths) == 1 and os.path.splitext(paths[0])[1].lower() not in dupcore.VIDEO_EXT:
-        reader = QImageReader(paths[0])
+    if len(paths) == 1 and os.path.splitext(paths[0])[1].lower() not in dupcore.VIDEO_EXT and \
+            (reader := pictures.reader(paths[0])) is not None:
         reader.setAutoTransform(True)
         size = reader.size()
         if max(size.width(), size.height()) > PASTE:
@@ -479,7 +480,7 @@ class Gallery(QWidget):
             jpeg = self.pics.get(i)
             if not jpeg:
                 return None
-            img = QImage.fromData(jpeg)
+            img = pictures.jpeg(jpeg)
             if img.isNull():
                 return None
             if len(self.images) >= IMAGES:

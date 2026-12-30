@@ -521,42 +521,105 @@ class Network(unittest.TestCase):
 class Link(Base):
     """Подключение: одноразовый ключ из QR-кода, отпечаток сертификата, ключ телефона."""
 
-    def ask_pair(self, key=None, cert=None, join=True, phone="aabbccddeeff0011", name="Galaxy", said=None):
-        c, n = Tls(self.rc.port), "0f" * 16
-        mark = securecore.seal(self.rc.key if key is None else key, f"phone {phone} {n} {int(join)} {cert or c.cert}")
+    N = "0f" * 16
+
+    def ask_pair(self, key=None, cert=None, join=True, phone="aabbccddeeff0011", name="Galaxy", said=None, n=N, **more):
+        """Один вопрос /pair: (код, ответ, сертификат)."""
+        c, key = Tls(self.rc.port), self.rc.key if key is None else key
+        text = f"wait {phone} {n} {int(more.get('ok') is True)} " if more.get("wait") else f"phone {phone} {n} {int(join)} "
         try:
-            c.request("POST", "/pair", json.dumps({"id": phone, "n": n, "name": name, "join": join if said is None else said,
-                                                   "m": mark}))
+            c.request("POST", "/pair", json.dumps({"id": phone, "n": n, "name": name, "join": join if said is None else said, "v": 2,
+                                                   "m": securecore.seal(key, text + (cert or c.cert))} | more))
             r = c.getresponse()
-            return r.status, json.loads(r.read()), c.cert, n
+            return r.status, json.loads(r.read()), c.cert
         finally:
             c.close()
 
+    def link_phone(self, name="Galaxy", phone="aabbccddeeff0011"):
+        """Весь путь, как у приложения: имя, просьба, код сошёлся, «да» с обеих сторон."""
+        key = self.rc.key
+        look = self.ask_pair(join=False, phone=phone)[1]
+        code, got, cert = self.ask_pair(phone=phone, name=name)
+        self.assertEqual((code, phonecore.commit(got["r"])), (200, look["c"]), "число то самое, что обещали")
+        self.assertEqual(self.rc.asking(), (name, phonecore.pair_code(got["r"], phone, self.N, cert)), "коды на экранах одинаковые")
+        self.rc.answer(True)
+        return key, self.ask_pair(key=key, phone=phone, wait=True, ok=True)[1]
+
     def test_link_and_send(self):
-        key, calls = self.rc.key, []
+        calls = []
         self.rc.on_pair = lambda: calls.append(1)
-        code, got, cert, n = self.ask_pair()
-        self.assertEqual((code, calls, cert), (200, [1], self.rc.cert))
-        self.assertEqual(got["m"], securecore.seal(key, f"pc aabbccddeeff0011 {n} {got['secret']} {cert}"))
+        key, got = self.link_phone()
+        self.assertEqual((got["state"], calls), ("yes", [1]))
+        self.assertEqual(got["m"], securecore.seal(key, f"pc aabbccddeeff0011 {self.N} {got['secret']} {self.rc.cert}"))
         self.assertEqual([p["name"] for p in self.rc.phones], ["Мой", "Galaxy"])
         head = {"X-Duplio": "aabbccddeeff0011." + got["secret"]}
         self.assertEqual(self.ask("PUT", None, b"1", X_Name="a", **head)[0], 200)
         self.assertEqual(self.files(), ["a"])
+        again = self.ask_pair(key=key, wait=True, ok=True)[1]                  # ответ потерялся — тот же ещё раз
+        self.assertEqual((again["secret"], calls), (got["secret"], [1]))
+
+    def test_nobody_is_linked_without_both_answers(self):
+        """Ключ из QR-кода сам по себе ничего не даёт: нужно «да» и на компьютере, и на телефоне."""
+        key = self.rc.key
+        self.assertNotIn("secret", self.ask_pair()[1])
+        for ok in (False, True):
+            self.assertEqual(self.ask_pair(key=key, wait=True, ok=ok)[1], {"state": "wait"}, "компьютер молчит")
+        self.rc.answer(True)
+        self.assertEqual(self.ask_pair(key=key, wait=True, ok=False)[1], {"state": "wait"}, "телефон ещё не подтвердил")
+        unsigned = securecore.seal(key, f"wait aabbccddeeff0011 {self.N} 0 {self.rc.cert}")
+        self.assertEqual(self.ask_pair(key=key, wait=True, ok=True, m=unsigned)[0], 404, "«ok» — под подписью")
+        self.assertEqual(self.ask_pair(key=key, wait=True, ok=True, n="0e" * 16)[0], 404, "чужой вопрос")
+        self.assertEqual(self.ask_pair(key=key, wait=True, ok=True, phone="aabbccddeeff0022")[0], 404)
+        self.assertEqual(len(self.rc.phones), 1)
+
+    def test_refusal(self):
+        key = self.rc.key
+        self.ask_pair()
+        self.rc.answer(False)
+        self.assertIsNone(self.rc.asking())
+        self.assertEqual(self.ask_pair(key=key, wait=True, ok=True)[1], {"state": "no"})
+        self.rc.answer(True)                                                   # поздно
+        self.assertEqual(self.ask_pair(key=key, wait=True, ok=True)[0], 404)
+        key = self.rc.key
+        self.ask_pair()
+        self.ask_pair(key=key, wait=True, stop=True)                           # отменили на телефоне
+        self.assertIsNone(self.rc.asking())
+        self.assertEqual(len(self.rc.phones), 1)
+
+    def test_codes_differ_when_someone_is_between(self):
+        a = phonecore.pair_code("aa" * 16, "aabbccddeeff0011", self.N, "11" * 32)
+        self.assertRegex(a, r"^\d{3} \d{3}$")
+        self.assertNotEqual(a, phonecore.pair_code("aa" * 16, "aabbccddeeff0011", self.N, "22" * 32), "сертификат другой")
+        self.assertNotEqual(a, phonecore.pair_code("ab" * 16, "aabbccddeeff0011", self.N, "11" * 32))
+
+    def test_old_key_and_forgotten_question(self):
+        self.rc._key_at -= phonecore.KEY_LIFE + 1
+        self.assertEqual((self.ask_pair(join=False)[0], self.ask_pair()[0]), (404, 404), "ключ полежал — не годится")
+        self.rc.new_key()
+        self.ask_pair()
+        self.rc._ask["seen"] -= phonecore.ASK_SILENT + 1
+        self.assertIsNone(self.rc.asking(), "телефон ушёл — спрашивать не о чем")
+        self.rc._ask["at"] -= phonecore.ASK_LIFE + 1
+        self.rc.answer(True)
+        self.assertEqual(self.ask_pair(key=self.rc._ask["key"], wait=True, ok=True)[0], 404)
+
+    def test_old_app_is_told_to_update(self):
+        self.assertEqual(self.ask_pair(v=1)[0], 409)
+        self.assertEqual((self.rc.asking(), len(self.rc.phones)), (None, 1))
 
     def test_key_works_once(self):
         key = self.rc.key
         self.assertEqual(self.ask_pair()[0], 200)
         self.assertNotEqual(self.rc.key, key)
         self.assertEqual(self.ask_pair(key=key, phone="aabbccddeeff0022")[0], 404)
-        self.assertEqual(len(self.rc.phones), 2)
 
     def test_looking_first_changes_nothing(self):
-        """Телефон сначала спрашивает имя — «Это твой компьютер?» — и только потом подключается."""
+        """Телефон сначала спрашивает имя и только потом просится."""
         key = self.rc.key
-        code, got, _, _ = self.ask_pair(join=False)
-        self.assertEqual((code, got["name"], got["secret"], self.rc.key, len(self.rc.phones)),
-                         (200, socket.gethostname(), "", key, 1))
-        self.assertEqual(self.ask_pair(join=False, said=True)[0], 404)         # вопрос не выдать за подключение
+        code, got, _ = self.ask_pair(join=False)
+        self.assertEqual((code, got["name"], got["secret"], self.rc.key, len(self.rc.phones), self.rc.asking()),
+                         (200, socket.gethostname(), "", key, 1, None))
+        self.assertEqual(self.ask_pair(join=False, said=True)[0], 404)         # вопрос не выдать за просьбу
 
     def test_man_in_the_middle_and_strangers(self):
         self.assertEqual(self.ask_pair(key="не тот")[0], 404)
@@ -568,8 +631,8 @@ class Link(Base):
         self.assertEqual(len(self.rc.phones), 1)
 
     def test_same_phone_again_takes_its_place(self):
-        a = self.ask_pair(name="Старое")[1]["secret"]
-        b = self.ask_pair(name="Новое")[1]["secret"]
+        a = self.link_phone("Старое")[1]["secret"]
+        b = self.link_phone("Новое")[1]["secret"]
         self.assertEqual([(p["name"], p["secret"]) for p in self.rc.phones[1:]], [("Новое", b)])
         self.assertNotEqual(a, b)
 
