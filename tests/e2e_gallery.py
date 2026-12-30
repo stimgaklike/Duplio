@@ -37,6 +37,7 @@ import e2e_isolate  # noqa: E402,F401  — рабочие папки всех в
 import logs  # noqa: E402
 import phone_page  # noqa: E402
 import phonecore  # noqa: E402
+import shiboken6  # noqa: E402
 import ui_util  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
@@ -78,7 +79,8 @@ def wait(cond, sec=15):
     return cond()
 
 
-NOW = int(time.time() * 1000)
+# «сейчас» — всегда 02:05 сегодняшнего дня: от часа зависит, сколько снимков в каждом дне, и днём проверка колеса краснела
+NOW = int(time.mktime((*time.localtime()[:3], 2, 5, 0, 0, 0, -1)) * 1000)
 
 
 def day_name(ms):
@@ -973,6 +975,13 @@ check(wait(lambda: not g.model.items and not d.places.isVisible()), "телеф�
 check(not slot_errors, f"ошибок в окне нет {slot_errors[:1]}")
 g_dir = phone_page.gallery_view.gallerycore.WORK
 w.quit_app()
+shiboken6.delete(d.bridge)                                # окна уже нет, а поток связи с телефоном ещё договаривает
+try:
+    d.rc.live.on_change(ME)
+    late_ = ""
+except RuntimeError as e:
+    late_ = str(e)
+check(not late_, f"вышли, а связь закончилась позже окна — без ошибки {late_}")
 check(os.listdir(g_dir), "вышли, а скопированное ещё в буфере — вставить можно")
 clip.setText("другое")
 phone_page.gallery_view.forget_copied()
