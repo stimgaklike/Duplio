@@ -48,7 +48,8 @@ PRESETS = {"all": tuple(GROUPS), "place": ("place",)}       # третий ва�
 JPEG_EXT = compcore.JPEG_EXT
 PNG_EXT = compcore.PNG_EXT
 VIDEO_EXT = {".mp4", ".m4v", ".mov", ".3gp", ".3g2"}        # MP4 и его родня; MKV и WebM — пока нет
-EXTS = JPEG_EXT | PNG_EXT | VIDEO_EXT
+RAW_EXT = {".cr2", ".cr3"}            # Canon RAW — rawcore
+EXTS = JPEG_EXT | PNG_EXT | VIDEO_EXT | RAW_EXT
 
 WORK = os.path.join(os.path.dirname(compcore.WORK), "meta")
 MAX_PHOTO = 512 * 1024 ** 2          # фото читается в память целиком — больше этого не берём
@@ -91,7 +92,7 @@ class Item:
 
 def kind_of(path):
     ext = os.path.splitext(path)[1].lower()
-    return "jpeg" if ext in JPEG_EXT else "png" if ext in PNG_EXT else "video"
+    return "jpeg" if ext in JPEG_EXT else "png" if ext in PNG_EXT else ext[1:] if ext in RAW_EXT else "video"
 
 
 def _size(n):
@@ -243,6 +244,13 @@ class Tiff:
     def entries(self, name):
         return self.ifds.get(name, (0, []))[1]
 
+    def group(self, tag):
+        return _tag_group(tag)
+
+    def locked(self, _tag):
+        """Почему поле (или таблицу «ifd1» — превью) нельзя убрать; у JPEG можно всё."""
+        return ""
+
     # ---------- значения
 
     def raw(self, e):
@@ -316,21 +324,21 @@ class Tiff:
         out, shoot = [], []
         for name in ("ifd0", "exif"):
             for e in self.entries(name):
-                g = _tag_group(e.tag)
+                g = self.group(e.tag)
                 if g is None or e.tag in POINTERS:
                     continue
                 if e.tag in SHOOTING:
                     shoot.append(e)
                     continue
-                out.append(Field(g, _tag_name(e.tag), self.text(e), where))
+                out.append(Field(g, _tag_name(e.tag), self.text(e), where, self.locked(e.tag)))
         if shoot:
-            out.append(Field("camera", tr("Параметры съёмки"), self.shooting(shoot), where))
+            out.append(Field("camera", tr("Параметры съёмки"), self.shooting(shoot), where, self.locked(shoot[0].tag)))
         if any(e.tag != 0 for e in self.entries("gps")):           # одна версия GPS без данных — не геометка
             out.append(Field("place", tr("Геометка"), self.coords(), where))
         if "ifd1" in self.ifds:
             n = self.find("ifd1", 0x0202)
             size = self.value(n)[0] if n is not None and self.value(n) else 0
-            out.append(Field("thumb", tr("Превью в EXIF"), _size(size) if size else "", where))
+            out.append(Field("thumb", tr("Превью в EXIF"), _size(size) if size else "", where, self.locked("ifd1")))
         return out
 
     # ---------- правка
@@ -356,12 +364,12 @@ class Tiff:
         drop = set()
         for name in ("ifd0", "exif"):
             for e in self.entries(name):
-                if _tag_group(e.tag) in groups:
+                if self.group(e.tag) in groups and not self.locked(e.tag):
                     remove[name].add(e.tag)
         if "place" in groups and "gps" in self.ifds:
             remove["ifd0"].add(0x8825)
             drop.add("gps")
-        if "thumb" in groups and "ifd1" in self.ifds:
+        if "thumb" in groups and "ifd1" in self.ifds and not self.locked("ifd1"):
             drop.add("ifd1")
         if not any(remove.values()) and not drop:
             return None
@@ -439,9 +447,8 @@ class Tiff:
             mask[a - self.start:b - self.start] = b"\x01" * (b - a)
         for a, b in keep:
             mask[a - self.start:b - self.start] = bytes(b - a)
-        for i, m in enumerate(mask):
-            if m:
-                self.buf[self.start + i] = 0
+        for m in re.finditer(rb"\x01+", mask):                 # по кускам: в RAW байтов десятки миллионов
+            self.buf[self.start + m.start():self.start + m.end()] = bytes(m.end() - m.start())
         return bytes(self.buf[self.start:self.end])
 
 
@@ -1593,6 +1600,9 @@ def _parse(kind, path, data=None, groups=frozenset()):
         return _jpeg(data if data is not None else _load(path), groups)
     if kind == "png":
         return _png(data if data is not None else _load(path), groups)
+    if kind in ("cr2", "cr3"):
+        import rawcore
+        return (rawcore.fields(path, kind), None) if data is None else rawcore.parse(kind, data, groups)
     raise ValueError(kind)
 
 
@@ -1662,7 +1672,11 @@ def clean_one(item, groups, cancel=None, need_writable=True):
             if new is None:
                 raise Skip("убирать нечего")
             after = _parse(item.kind, dst, new)[0]
-            (_same_jpeg if item.kind == "jpeg" else _same_png)(data, new)
+            if item.kind in ("cr2", "cr3"):
+                import rawcore
+                rawcore.same(item.kind, data, new)
+            else:
+                (_same_jpeg if item.kind == "jpeg" else _same_png)(data, new)
             with open(dst, "wb") as f:
                 f.write(new)
         expect = [f for f in before if f.group not in groups or f.locked]

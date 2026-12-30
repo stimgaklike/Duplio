@@ -4,11 +4,13 @@
 import os
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QImage, QImageReader
+from PySide6.QtGui import QImage, QImageReader, QTransform
 
 import heifcore
+import rawcore
 
 NEVER = {"svg", "svgz", "pdf"}
+RAW_SIDE = 16384
 SIDE_MAX = 4096                    # картинки с телефона мельче; снимки из файлов держит предел самой Qt — 256 МБ на картинку
 
 
@@ -24,6 +26,12 @@ def load(path, box=None):
     if os.path.splitext(path)[1].lower() in heifcore.EXT:
         img = QImage.fromData(heifcore.preview(path), "PPM")
         return img.scaled(box, box, Qt.KeepAspectRatio, Qt.SmoothTransformation) if box and max(img.width(), img.height()) > box else img
+    if os.path.splitext(path)[1].lower() in rawcore.EXT:                 # RAW не проявляем: показываем снимок, который камера положила рядом
+        data, turn = rawcore.preview(path)
+        img = QImage.fromData(data, "JPEG") if 0 < max(_jpeg_size(data)) <= RAW_SIDE else QImage()
+        if box and max(img.width(), img.height()) > box:
+            img = img.scaled(box, box, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        return img.transformed(QTransform().rotate({3: 180, 6: 90, 8: 270}.get(turn, 0))) if turn in (3, 6, 8) else img
     r = reader(path)
     if r is None:
         return QImage()

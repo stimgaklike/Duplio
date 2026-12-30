@@ -19,7 +19,7 @@ tmp_cfg = tempfile.mkdtemp(prefix="dup_cfg_")
 atexit.register(shutil.rmtree, tmp_cfg, True)          # убрать и при обрыве прогона
 settings.DIR, settings.PATH = tmp_cfg, os.path.join(tmp_cfg, "settings.json")
 
-from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl  # noqa: E402
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QSize, Qt, QUrl  # noqa: E402
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -470,6 +470,46 @@ pump(0.3)
 check(not layout_problems() and m.minimumSizeHint().height() <= m.height() and m.folder.width() >= 150,
       f"и с папкой копий и своим набором: {layout_problems()}, поле папки {m.folder.width()}")
 shot("qt_meta_min_copies.png")
+
+# ---------- Canon RAW: картинка из файла, серийный номер уходит, нужное для проявки — «не убрать»
+import canon  # noqa: E402
+import heic  # noqa: E402
+import metacore  # noqa: E402
+w.resize(1420, 880)
+m.output_btns["replace"].click()
+m.preset_btns["all"].click()
+raws = [getattr(canon, k)(p(rf"Canon\IMG_{n}.{k.upper()}"), heic.picture(1200, 800), turn=6) for n, k in enumerate(("cr2", "cr3"), 1)]
+was_ = {f: open(f, "rb").read() for f in raws}
+m.use_folder(p("Canon"))
+m.start()
+wait(lambda: not m.busy)
+pump(0.3)
+check(sorted(os.path.basename(i.path) for i in m.items) == ["IMG_1.CR2", "IMG_2.CR3"], "CR2 и CR3 найдены")
+for f_ in raws:
+    m.tree.setCurrentItem(m.tree_items[f_])
+    check(wait(lambda: m.pic.img is not None and m.pic.img.height() > m.pic.img.width(), 10), f"{f_[-3:]}: снимок виден и стоит, как снимали")
+    rows_ = {}
+    for g_ in range(m.fields.topLevelItemCount()):
+        x_ = m.fields.topLevelItem(g_)
+        rows_[x_.text(0)] = x_.text(2)
+    check(rows_.get("Модель камеры") == "не убрать" and rows_.get("Серийный номер камеры") == "уберётся" and rows_.get("Геометка") == "уберётся", f"что останется — видно: {rows_}")
+
+
+def row_pic(f):
+    img = m.tree_items[f].icon(1).pixmap(QSize(60, 60)).toImage()
+    return any(img.pixelColor(x, 30).alpha() > 200 for x in range(10, 50, 5))
+
+
+check(wait(lambda: all(row_pic(f) for f in raws), 10), "и в строках списка — картинки")
+shot("qt_meta_raw.png")
+check(not layout_problems(), f"раскладка: {layout_problems()}")
+m.run_marked()
+wait(lambda: not m.busy, 60)
+pump(0.5)
+now_ = {f: open(f, "rb").read() for f in raws}
+check(all(len(now_[f]) == len(was_[f]) and now_[f] != was_[f] and b"012345678901" not in now_[f] and canon.OWNER.encode() not in now_[f] and b"Canon EOS R5" in now_[f] for f in raws),
+      "заменены: номера и владельца нет, модель и размер прежние")
+check(not any(f.group == "place" for r in raws for f in metacore.read(r).fields), "и места нет")
 
 check(not slot_errors, f"ошибок в обработчиках нет ({len(slot_errors)})")
 w.quit_app()
