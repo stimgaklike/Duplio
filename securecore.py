@@ -146,7 +146,7 @@ def identity(path):
     try:
         with open(path, "rb") as f:
             data = f.read()
-        plain = data.startswith(b"-----BEGIN")   # до 1.4.1 ключ лежал открытым — зашифровать, телефоны останутся подключены
+        plain = data.startswith(b"-----BEGIN")   # до 1.5.0 ключ лежал открытым — зашифровать, телефоны останутся подключены
         text = (data if plain else unlock(data)).decode("ascii")
         got = _load(text, path)
         if plain:
