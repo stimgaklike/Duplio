@@ -1,5 +1,6 @@
 """Общие мелочи окна: диалоги по-русски, карточки, вспомогательные функции. Тесты подменяют диалоги."""
 
+import html
 import os
 import re
 import subprocess
@@ -14,6 +15,7 @@ CLICKABLE = (QAbstractButton, QComboBox, QTabBar)
 
 APP_TITLE = "Duplio"
 
+from dupcore import windows_exe  # noqa: E402
 from i18n import tr  # noqa: E402
 
 
@@ -555,8 +557,15 @@ def picked_text(paths):
     return tr("Выбрано: {what}", what=", ".join(parts))
 
 
+def tip(text):
+    """Подсказка с чужим текстом (из файла, с телефона, из сети). Похожее на разметку Qt исполнил бы: «<img src=…>» сходил бы по сети за картинкой."""
+    return "<qt>" + html.escape(text).replace("\n", "<br>") + "</qt>" if "<" in text or "&" in text else text
+
+
 def label(text="", name=None, wrap=False):
-    lbl = QLabel(text)
+    lbl = QLabel()
+    lbl.setTextFormat(Qt.PlainText)                      # имена и ошибки — чужой текст: разметкой он не станет
+    lbl.setText(text)
     if name:
         lbl.setObjectName(name)
     lbl.setWordWrap(wrap)
@@ -580,7 +589,7 @@ def play(exe, url):
 
 
 def reveal(path):
-    subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+    subprocess.Popen([windows_exe("explorer.exe"), "/select,", os.path.normpath(path)])
 
 
 from i18n import num, plural  # noqa: E402,F401  (для старых вызовов U.num / U.plural)

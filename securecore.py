@@ -11,6 +11,7 @@
 """
 
 import base64
+import ctypes
 import hashlib
 import hmac
 import os
@@ -82,6 +83,54 @@ def new_identity():
     return _pem("EC PRIVATE KEY", private) + _pem("CERTIFICATE", cert)
 
 
+class _Blob(ctypes.Structure):
+    _fields_ = [("n", ctypes.c_ulong), ("p", ctypes.c_void_p)]
+
+
+def _dpapi(data, lock):
+    dll = ctypes.WinDLL("crypt32", use_last_error=True)
+    buf, out = ctypes.create_string_buffer(data, len(data)), _Blob()
+    src = _Blob(len(data), ctypes.cast(buf, ctypes.c_void_p))
+    call = dll.CryptProtectData if lock else dll.CryptUnprotectData
+    if not call(ctypes.byref(src), None, None, None, None, 1, ctypes.byref(out)):      # 1 — без окон
+        raise OSError(ctypes.get_last_error(), "DPAPI")
+    try:
+        return ctypes.string_at(out.p, out.n)
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.c_void_p(out.p))
+
+
+def lock(data):
+    """Зашифровать ключом этой учётной записи Windows: скопированный файл на другом компьютере не откроется."""
+    return _dpapi(data, True)
+
+
+def unlock(data):
+    return _dpapi(data, False)
+
+
+def _load(text, path):
+    """PEM → (настройки TLS, отпечаток). Модуль ssl читает ключ только из файла, поэтому открытым он на миг ложится рядом."""
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="ascii") as f:
+            f.write(text)
+        return _open(tmp)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _keep(text, path):
+    """На диск — зашифрованным. Через временный файл: оборвётся запись — прежний ключ цел."""
+    new = path + ".new"
+    with open(new, "wb") as f:
+        f.write(lock(text.encode("ascii")))
+    os.replace(new, path)
+
+
 def _open(path):
     with open(path, encoding="ascii") as f:
         text = f.read()
@@ -95,15 +144,20 @@ def _open(path):
 def identity(path):
     """(настройки TLS, отпечаток сертификата). Файла нет или испорчен — новый: телефоны придётся подключить заново."""
     try:
-        return _open(path)
+        with open(path, "rb") as f:
+            data = f.read()
+        plain = data.startswith(b"-----BEGIN")   # до 1.4.1 ключ лежал открытым — зашифровать, телефоны останутся подключены
+        text = (data if plain else unlock(data)).decode("ascii")
+        got = _load(text, path)
+        if plain:
+            _keep(text, path)
+        return got
     except (OSError, ValueError):                # ssl.SSLError — тоже OSError
         pass
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="ascii") as f:
-        f.write(new_identity())
-    got = _open(tmp)
-    os.replace(tmp, path)
+    text = new_identity()
+    got = _load(text, path)
+    _keep(text, path)
     return got
 
 

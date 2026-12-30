@@ -67,7 +67,9 @@ class WrapLabel(QLabel):
 
     def __init__(self, text="", name=None):
         self.said = text
-        super().__init__(UNIT.sub("\u00a0", text))
+        super().__init__()
+        self.setTextFormat(Qt.PlainText)
+        super().setText(UNIT.sub("\u00a0", text))
         if name:
             self.setObjectName(name)
         self.setWordWrap(True)

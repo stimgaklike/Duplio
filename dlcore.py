@@ -24,6 +24,7 @@ from ctypes import wintypes
 from dataclasses import dataclass
 
 import compcore
+import dupcore
 from version import VERSION
 
 TOOLS = os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), "Duplio", "tools")
@@ -181,9 +182,10 @@ def refresh(progress=None, cancel=None):
 def js_runtime():
     """Чем yt-dlp решает проверки YouTube: Deno или Node.js, если они есть на компьютере, иначе None."""
     for name in ("deno", "node"):
-        path = shutil.which(name)
-        if path:
-            return name, path
+        for folder in os.environ.get("PATH", "").split(os.pathsep):      # не shutil.which: в Windows он сначала смотрит в текущей папке
+            path = os.path.join(folder.strip('"'), name + ".exe")
+            if os.path.isabs(path) and os.path.isfile(path):
+                return name, path
     return None
 
 
@@ -294,7 +296,7 @@ def _env():
 
 def _kill(p):
     """yt-dlp.exe — распаковщик, внутри — ещё процесс и ffmpeg: останавливать всё дерево."""
-    subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True,
+    subprocess.run([dupcore.windows_exe("taskkill.exe"), "/T", "/F", "/PID", str(p.pid)], capture_output=True,
                    creationflags=compcore.CREATE_NO_WINDOW)
     try:
         p.wait(10)

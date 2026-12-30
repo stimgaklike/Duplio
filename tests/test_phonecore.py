@@ -221,7 +221,7 @@ class Receive(Base):
         self.rc.folders = lambda: [self.to, other]
         info = json.loads(self.ask("GET", f"/app/info")[1])
         new = {k: info.pop(k) for k in ("v", "pc", "name", "out", "sort")}
-        self.assertEqual(new, {"v": 4, "sort": False, "pc": phonecore.pc_id(), "name": socket.gethostname(), "out": []})
+        self.assertEqual(new, {"v": 5, "sort": False, "pc": phonecore.pc_id(), "name": socket.gethostname(), "out": []})
         self.assertEqual(info, {"dest": "С телефона", "id": phonecore.folder_id(self.to), "app": 7, "folders": [
             {"id": phonecore.folder_id(self.to), "name": "С телефона"}, {"id": phonecore.folder_id(other), "name": "другая"}]})
         self.assertNotIn(os.path.basename(self.dir), json.dumps(info))       # полный путь телефону не говорим
@@ -399,11 +399,12 @@ class Phone(Base):
         self.assertEqual(self.ask("POST", "/abcdefX/have", b"{}")[0], 404)
         self.assertEqual(self.ask("POST", "/app/have", b"", Content_Length="999999999")[0], 413)
 
-    def find(self, key, nonce="0123456789abcdef", me=ME):
+    def find(self, key, nonce="0123456789abcdef", me=""):
+        ask = f"duplio?2 {me} {nonce}" if me else f"duplio?3 {nonce}"
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.settimeout(1)
             for _ in range(3):                                               # поток ответа мог ещё не подняться
-                s.sendto(f"duplio?2 {me} {nonce} {securecore.seal(key, 'find ' + nonce)}".encode(), ("127.0.0.1", self.rc.port))
+                s.sendto(f"{ask} {securecore.seal(key, 'find ' + nonce)}".encode(), ("127.0.0.1", self.rc.port))
                 try:
                     return s.recvfrom(512)[0].decode()
                 except OSError:
@@ -415,7 +416,9 @@ class Phone(Base):
         reply = self.find(MINE)
         self.assertEqual(reply, f"duplio!2 {here} {securecore.seal(MINE, 'here ' + here)}")
         self.assertNotIn(MINE, reply)
-        self.assertEqual((self.find("cd" * 32), self.find("", me="ffffffffffffffff")), ("", ""))
+        self.assertNotIn(ME, reply)
+        self.assertEqual(self.find(MINE, me=ME), reply, "приложение до 0.8.25 спрашивает с номером")
+        self.assertEqual((self.find("cd" * 32), self.find("cd" * 32, me=ME), self.find("", me="ffffffffffffffff")), ("", "", ""))
 
     def test_says_only_that_it_is_here(self):
         """Телефон с чужим кодом узнаёт одно: Duplio рядом есть. Ни имени, ни адреса, ни кода."""

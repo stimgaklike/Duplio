@@ -1118,18 +1118,29 @@ def _png_text_group(key):
     return "other"
 
 
-def _png_text(typ, body):
+UNPACKED = 16 << 20                 # столько текста из одного блока PNG распаковываем: сжатый мегабайт бывает и гигабайтом
+
+
+def _unzip(data):
     import zlib
+    z = zlib.decompressobj()
+    out = z.decompress(data, UNPACKED)
+    if not z.eof:
+        raise ValueError("слишком большой или оборванный текст")
+    return out
+
+
+def _png_text(typ, body):
     key, _, rest = body.partition(b"\0")
     key = key.decode("latin-1")
     if typ == b"tEXt":
         return key, rest.decode("latin-1"), None
     if typ == b"zTXt":
-        return key, zlib.decompress(rest[1:]).decode("latin-1", "replace"), None
+        return key, _unzip(rest[1:]).decode("latin-1", "replace"), None
     flag, method = rest[0], rest[1]
     lang, _, rest = rest[2:].partition(b"\0")
     tkey, _, text = rest.partition(b"\0")
-    raw = zlib.decompress(text) if flag else text
+    raw = _unzip(text) if flag else text
     return key, raw.decode("utf-8", "replace"), (flag, method, lang, tkey, raw)
 
 

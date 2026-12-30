@@ -285,10 +285,13 @@ def same_pixels(a, b):
     return bool(np.array_equal(va, vb))
 
 
+PIL_ONLY = ("JPEG",)                 # MPO он из JPEG сделает сам. Pillow узнаёт формат по содержимому: EPS под видом «фото.jpg» он отдал бы посторонней программе
+
+
 def _luma(path):
     import numpy as np
     from PIL import Image
-    with Image.open(path) as im:
+    with Image.open(path, formats=PIL_ONLY) as im:
         return np.asarray(im.convert("L"), dtype=np.float32)
 
 
@@ -478,7 +481,7 @@ def _jpeg_visual(job, dst):
     from PIL import Image, JpegImagePlugin
     with open(job.path, "rb") as f:
         orig = f.read()
-    with Image.open(job.path) as im:
+    with Image.open(job.path, formats=PIL_ONLY) as im:
         if im.mode not in ("RGB", "L"):                 # CMYK и прочее — редкость, а цвета легко исказить
             raise Skip("необычный JPEG — не трогаю")
         src_q = jpeg_quality(im)

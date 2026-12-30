@@ -218,7 +218,7 @@ class Entry:
 
 
 def _sid():
-    out = subprocess.run([os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "whoami.exe"), "/user", "/fo", "csv", "/nh"],
+    out = subprocess.run([dupcore.windows_exe("whoami.exe"), "/user", "/fo", "csv", "/nh"],
                          capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW).stdout.decode("ascii", "replace")
     return out.strip().rsplit('"', 2)[-2]
 

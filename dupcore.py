@@ -27,6 +27,18 @@ DOC_EXT = {
 }
 ARCHIVE_EXT = {".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".iso", ".img", ".dmg", ".cab"}
 MEDIA_EXT = IMAGE_EXT | VIDEO_EXT
+
+
+def windows_exe(name):
+    """Программа самой Windows по полному пути: по одному имени нашлась бы и подложенная рядом. Папку говорит система, а не переменная среды."""
+    buf = ctypes.create_unicode_buffer(260)
+    if name == "explorer.exe":
+        ctypes.windll.kernel32.GetSystemWindowsDirectoryW(buf, 260)
+    else:
+        ctypes.windll.kernel32.GetSystemDirectoryW(buf, 260)
+    return os.path.join(buf.value, name)
+
+
 KNOWN_EXT = IMAGE_EXT | VIDEO_EXT | AUDIO_EXT | DOC_EXT | ARCHIVE_EXT
 
 # Типы файлов, которые можно выбрать в окне. "other" — всё, что не попало в остальные.

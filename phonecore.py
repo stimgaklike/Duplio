@@ -9,7 +9,7 @@
 (на VPN приёма нет). Файл пишется под временным именем и получает своё, только когда пришёл целиком; занятое имя не
 затирается — «(2)».
 
-Адрес компьютера сменился — телефон ищет его сам: рассылает по сети «duplio?2 …» (UDP, тот же порт), отвечает только
+Адрес компьютера сменился — телефон ищет его сам: рассылает по сети «duplio?3 …» (UDP, тот же порт), отвечает только
 тот, кто выдал этому телефону ключ. Сам ключ по сети при этом не ходит: и вопрос, и ответ подписаны им (HMAC), а адрес —
 внутри подписи, поэтому чужое устройство не может увести телефон к себе.
 
@@ -419,16 +419,24 @@ class Receiver:
                     if m := re.fullmatch(rb"duplio\?0 ([0-9a-f]{16})", data):     # «есть тут кто?» — только «есть»: ни имени, ни кода
                         s.sendto(f"duplio!0 {m[1].decode()}".encode(), who)
                         continue
-                    m = re.fullmatch(r"duplio\?2 ([0-9a-f]{16}) ([0-9a-f]{16}) ([0-9a-f]{64})", data.decode("latin-1"))
-                    key = m and self._secret_of(m[1])
-                    if key and securecore.sealed(key, "find " + m[2], m[3]):
-                        here = f"{m[2]} {ip} {port}"
+                    key, nonce = self._who_seeks(data.decode("latin-1"))
+                    if key:
+                        here = f"{nonce} {ip} {port}"
                         s.sendto(f"duplio!2 {here} {securecore.seal(key, 'here ' + here)}".encode(), who)
                         self._note(who[0], "ищет по сети, наш")
                     else:
                         self._note(who[0], "ищет по сети, не подключён")
                 except OSError:              # тишина (timeout) или Windows сообщила о чужой закрытой двери
                     pass
+
+    def _who_seeks(self, text):
+        """Чей это вопрос «где ты?»: (ключ телефона, случайное число) или ("", ""). «?3» номера телефона не называет — по нему в чужой сети
+        узнавали бы, что это тот же телефон; подходит ключ, которым вопрос подписан. «?2», с номером, — приложение до 0.8.25."""
+        if m := re.fullmatch(r"duplio\?3 ([0-9a-f]{16}) ([0-9a-f]{64})", text):
+            return next((p["secret"] for p in list(self.phones) if securecore.sealed(p["secret"], "find " + m[1], m[2])), ""), m[1]
+        m = re.fullmatch(r"duplio\?2 ([0-9a-f]{16}) ([0-9a-f]{16}) ([0-9a-f]{64})", text)
+        key = m and self._secret_of(m[1])
+        return (key, m[2]) if key and securecore.sealed(key, "find " + m[2], m[3]) else ("", "")
 
     def _waits(self, phone, port):
         """Телефон ждёт зова на этом порту (0 — уже нет). Помним и после перезагрузки: вместе со связкой."""
@@ -771,7 +779,7 @@ def _handler(rc):
                 info = {"dest": os.path.basename(rc.folder) or rc.folder, "id": folder_id(rc.folder),
                         "folders": [{"id": folder_id(p), "name": os.path.basename(p) or p} for p in rc.folders()],
                         "app": rc.apk_version if has_apk else 0,
-                        "v": 4, "sort": rc.sort, "pc": pc_id(), "name": socket.gethostname(),
+                        "v": 5, "sort": rc.sort, "pc": pc_id(), "name": socket.gethostname(),
                         "out": [{"id": k, "name": os.path.basename(p), "size": size, "ms": ms}
                                 for k, p, size, ms in rc.out(who)]}
                 self._reply(200, json.dumps(info).encode(), "application/json")

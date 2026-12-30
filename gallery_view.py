@@ -113,7 +113,7 @@ class ShotsModel(QAbstractListModel):
             return s.name
         if role == Qt.ToolTipRole:
             when = time.strftime("%H:%M", time.localtime(s.when / 1000))
-            return f"{s.name}\n{day_text(s.when)}, {when} · {dupcore.human_size(s.size)}\n{album_name(s.album)}"
+            return U.tip(f"{s.name}\n{day_text(s.when)}, {when} · {dupcore.human_size(s.size)}\n{album_name(s.album)}")
         return None
 
     def set_items(self, items, cols):
@@ -174,7 +174,7 @@ class Places(QListView):
             for r in rows:
                 it = QStandardItem(r[1] if r else "")
                 it.setData(f"{r[1]}, {num(r[2])}" if r else "", Qt.AccessibleTextRole)
-                it.setToolTip(r[1] if r else "")
+                it.setToolTip(U.tip(r[1]) if r else "")
                 it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable if r else Qt.NoItemFlags)
                 self.model().appendRow(it)
             self.verticalScrollBar().setValue(at)
@@ -810,7 +810,7 @@ class Gallery(QWidget):
         row = [self.note, self.btn_none, self.btn_pick, self.btn_all, self.btn_cancel, self.btn_filter, self.btn_look, self.btn_trash, self.btn_take, self.btn_more]
         room = self.width() - sum(x.sizeHint().width() + 8 for x in row if not x.isHidden()) - 16
         self.title.setText(self.title.fontMetrics().elidedText(self.name, Qt.ElideRight, max(60, min(320, room))))
-        self.title.setToolTip(self.name)
+        self.title.setToolTip(U.tip(self.name))
 
     def resizeEvent(self, e):
         super().resizeEvent(e)

@@ -637,8 +637,8 @@ class DownloadPage(QWidget):
         if item.kind == "video" and item.quality != "best":
             what += " · " + tr("до {h}p", h=item.quality)
         row.setText(0, item.title or item.url)
-        row.setToolTip(0, tr(item.error or "Не получилось скачать.") + ("\n" + item.tech if item.tech else "")
-                       if item.state == "failed" else item.url)
+        row.setToolTip(0, U.tip(tr(item.error or "Не получилось скачать.") + ("\n" + item.tech if item.tech else "")
+                                if item.state == "failed" else item.url))
         row.setText(1, what)
         row.setText(2, dupcore.human_size(item.total) if item.total else "")
         row.setText(3, self.state_text(item))

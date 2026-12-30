@@ -630,7 +630,7 @@ class MetaPage(QWidget):
         row.setSizeHint(0, QSize(0, PIC + 12))
         row.setIcon(1, self.row_pics.blank)
         row.setToolTip(1, it.path)
-        row.setToolTip(2, full)
+        row.setToolTip(2, U.tip(full))
         if partly:
             row.setForeground(2, QColor(self.colors["warn"]))
         row.setToolTip(0, tr("Отметка — из файла уберётся выбранное"))
@@ -784,12 +784,12 @@ class MetaPage(QWidget):
             for f in fs:
                 name = f.name + (f"  ·  {f.where}" if f.where else "")
                 row = QTreeWidgetItem([name, f.value, ""])
-                row.setToolTip(0, name)
-                row.setToolTip(1, f.value)
+                row.setToolTip(0, U.tip(name))
+                row.setToolTip(1, U.tip(f.value))
                 if f.locked:
                     row.setText(2, tr("не убрать"))
                     row.setForeground(2, QColor(self.colors["warn"]))
-                    row.setToolTip(2, f.locked)
+                    row.setToolTip(2, U.tip(f.locked))
                 elif g in groups:
                     row.setText(2, tr("уберётся"))
                     row.setForeground(2, QColor(self.colors["danger"]))

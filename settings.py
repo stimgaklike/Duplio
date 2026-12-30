@@ -4,9 +4,13 @@
 в %LOCALAPPDATA%\\Duplio\\work (папка очищается при каждой подготовке и при выходе).
 """
 
+import base64
 import json
 import os
 import re
+
+import securecore
+from logs import log
 
 DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "Duplio")
 PATH = os.path.join(DIR, "settings.json")
@@ -68,18 +72,54 @@ DEFAULTS = {
 META_GROUPS = {"place", "camera", "time", "author", "thumb", "other"}
 
 
+LOCKED = "dpapi:"
+
+
+def _unlock(phones):
+    """Ключи телефонов в файле зашифрованы для этой учётной записи Windows. Не открылся — такой телефон отсеет sanitize. → был ли открытый ключ."""
+    plain = False
+    for p in phones if isinstance(phones, list) else ():
+        s = p.get("secret") if isinstance(p, dict) else None
+        if not isinstance(s, str):
+            continue
+        if not s.startswith(LOCKED):
+            plain = True
+            continue
+        try:
+            p["secret"] = securecore.unlock(base64.b64decode(s[len(LOCKED):])).decode("ascii")
+        except (OSError, ValueError) as e:
+            p["secret"] = ""
+            log.warning("Настройки: ключ телефона не открылся (%s) — его придётся подключить заново", e)
+    return plain
+
+
+def _locked(phones):
+    out = []
+    for p in phones:
+        try:
+            out.append(dict(p, secret=LOCKED + base64.b64encode(securecore.lock(p["secret"].encode("ascii"))).decode()))
+        except OSError as e:                     # потерять связь хуже, чем оставить как было
+            log.warning("Настройки: ключ телефона не зашифровался: %s", e)
+            out.append(p)
+    return out
+
+
 def load():
-    data = dict(DEFAULTS)
+    data, plain = dict(DEFAULTS), False
     path = PATH if os.path.exists(PATH) or not os.path.exists(OLD_PATH) else OLD_PATH
     try:
         with open(path, encoding="utf-8") as f:
             saved = json.load(f)
         data.update({k: v for k, v in saved.items() if k in DEFAULTS})
+        plain = _unlock(data.get("phones"))
         if "close_action" not in saved and saved.get("close_to_tray") is False:   # настройка версии 1.0.0
             data["close_action"] = "quit"
     except (OSError, ValueError, AttributeError):
         pass
-    return sanitize(data)
+    data = sanitize(data)
+    if plain:                                    # файл от 1.4.0 и старше: открытые ключи с диска убираем сразу
+        save(data)
+    return data
 
 
 ALLOWED = {
@@ -156,7 +196,7 @@ def save(data):
         os.makedirs(DIR, exist_ok=True)
         tmp = PATH + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({k: data[k] for k in DEFAULTS if k in data}, f, ensure_ascii=False, indent=1)
+            json.dump({k: _locked(data[k]) if k == "phones" else data[k] for k in DEFAULTS if k in data}, f, ensure_ascii=False, indent=1)
         os.replace(tmp, PATH)
     except OSError:
         pass

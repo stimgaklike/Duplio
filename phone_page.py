@@ -1080,7 +1080,7 @@ class PhonePage(QWidget):
         fm = QFontMetrics(self.btn_send.font())
         self.btn_send.setText(tr("На «{name}»", name=fm.elidedText(name, Qt.ElideRight, SIDE_W - 64 - fm.horizontalAdvance(tr("На «{name}»", name="")))) if many
                               else tr("Отправить на телефон"))
-        self.btn_send.setToolTip(tr("Файлы уйдут на «{name}»", name=name) if many else "")
+        self.btn_send.setToolTip(U.tip(tr("Файлы уйдут на «{name}»", name=name)) if many else "")
 
     def turn_off(self):
         self.net.stop()
@@ -1336,7 +1336,7 @@ class PhonePage(QWidget):
         font.setPixelSize(17)
         font.setBold(True)
         self.btn_phones.setText(QFontMetrics(font).elidedText(short_name(name), Qt.ElideRight, SIDE_W - RING - 8 - 12 - 24 - 12))
-        self.btn_phones.setToolTip(name + "\n" + (tr("Выбрать телефон, подключить ещё или отключить") if n > 1 else tr("Подключить ещё или отключить")))
+        self.btn_phones.setToolTip(U.tip(name + "\n" + (tr("Выбрать телефон, подключить ещё или отключить") if n > 1 else tr("Подключить ещё или отключить"))))
         self.btn_phones.updateGeometry()
         self.btn_phones.setVisible(self.rc.on and n > 0)
 
