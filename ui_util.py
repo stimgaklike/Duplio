@@ -207,7 +207,7 @@ class Working(Modal):
     def __init__(self, parent, text, total):
         super().__init__(parent, "refresh", text)
         self.setWindowModality(Qt.WindowModal)
-        self.bar, self.born, self.done = QProgressBar(textVisible=False, maximum=max(1, total)), time.monotonic(), False
+        self.bar, self.born, self.over = QProgressBar(textVisible=False, maximum=max(1, total)), time.monotonic(), False
         self.col.addWidget(self.bar)
 
     def labelText(self):
@@ -220,14 +220,17 @@ class Working(Modal):
             self.show()
 
     def finished_now(self):
-        self.done = True
+        self.over = True
         self.close()
+        self.deleteLater()
 
     def closeEvent(self, e):
-        super().closeEvent(e) if self.done else e.ignore()
+        super().closeEvent(e) if self.over else e.ignore()
 
     def reject(self):
-        """Esc не прячет ход."""
+        """Esc не прячет ход. Но закрывает окно Qt тоже через reject: глухой — и показавшееся окно не уйдёт никогда."""
+        if self.over:
+            super().reject()
 
 
 def ask_yes_no(parent, text, yes=None, no=None, danger=False):

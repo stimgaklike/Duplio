@@ -632,6 +632,8 @@ finally:
     dupcore.to_recycle_bin = real_bin
 counts = sorted({t for t in texts if t.startswith("Отправляю в Корзину: ") and t.endswith(" из 8")})
 check(len(counts) >= 3, f"в окне удаления идёт счётчик «N из 8»: {counts}")
+check(not [d for d in QApplication.topLevelWidgets() if isinstance(d, ui_util.Working) and d.isVisible()] and QApplication.activeModalWidget() is None
+      and not [x for x in w.findChildren(ui_util.Shade) if x.isVisible()], "удалил — окно хода ушло, программа снова отвечает")
 
 # Ход поиска на большой папке: шаг 3, 40 из 100 ГБ за 400 секунд.
 GB = 1024 ** 3
