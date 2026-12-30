@@ -514,7 +514,7 @@ def fetch(key):
     return body
 
 
-keys = [x[0] for x in d.rc.out()]
+keys = [x[0] for x in d.rc.out(d.target())]
 check(fetch(keys[0]) == open(give[0], "rb").read(), "телефон забрал файл байт в байт")
 check(wait(lambda: "1" in d.btn_unsend.text()), "остался один")
 w.resize(w.minimumSize())
@@ -526,11 +526,11 @@ check(wait(lambda: not d.btn_unsend.isVisible()) and "забрал" in d.step_te
 check(d.bar.kind == "done", "и кольцо с галочкой")
 d.btn_send.click()
 d.btn_unsend.click()
-check(not d.rc.out() and not d.btn_unsend.isVisible() and all(os.path.exists(p) for p in give), "«Отменить»: не ждут, файлы на месте")
+check(not d.rc.out(d.target()) and not d.btn_unsend.isVisible() and all(os.path.exists(p) for p in give), "«Отменить»: не ждут, файлы на месте")
 d.btn_send.click()
 wait(lambda: not d.busy)
 d.forget()
-check(not d.rc.out(), "отключили телефоны — новый чужих файлов не увидит")
+check(not d.rc._out, "отключили телефоны — новый чужих файлов не увидит")
 
 w.resize(w.minimumSize())
 d.linking = False

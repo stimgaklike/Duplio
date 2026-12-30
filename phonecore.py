@@ -261,7 +261,7 @@ class Receiver:
         self.on_folder = lambda path: None       # телефон выбрал другую папку
         self.on_clash = lambda old, new: None    # имя было занято: (прежний файл, как лёг новый)
         self.on_taken = lambda path: None        # телефон забрал файл, который ему отправили
-        self._out = {}                   # что ждёт телефон: номер → (путь, размер, время в мс)
+        self._out = {}                   # что ждёт телефон: номер → (путь, размер, время в мс, какой телефон)
         self._awake = 0.0
         self._cut = set()                # пачки, которые отменили на компьютере
         self.apk_version = 0             # что лежит в apk — приложение предложит обновиться
@@ -502,6 +502,7 @@ class Receiver:
         """Отключить телефон, без номера — все."""
         with self._lock:
             self.phones = [p for p in self.phones if phone and p["id"] != phone]
+        self.clear_out(phone or None)                    # ждал его одного — больше некому
         self.on_pair()
 
     def place_for(self, folder, name):
@@ -536,10 +537,10 @@ class Receiver:
                 rows.remove(got)
             return got[1] if got else None
 
-    def send_out(self, paths):
+    def send_out(self, paths, phone):
         """Положить файлы для телефона. Телефон заберёт сам: постучаться к нему отсюда нельзя."""
         with self._lock:
-            waiting = {os.path.normcase(p) for p, _, _ in self._out.values()}
+            waiting = {os.path.normcase(p) for p, _, _, who in self._out.values() if who == phone}
             for p in paths:
                 try:
                     st = os.stat(p)
@@ -547,22 +548,22 @@ class Receiver:
                     continue
                 if os.path.isfile(p) and os.path.normcase(p) not in waiting:
                     waiting.add(os.path.normcase(p))
-                    self._out[secrets.token_hex(8)] = p, st.st_size, int(st.st_mtime * 1000)
+                    self._out[secrets.token_hex(8)] = p, st.st_size, int(st.st_mtime * 1000), phone
 
-    def out(self):
-        """Что ждёт телефон: [(номер, путь, размер, время)]. Пропавшие с диска сами уходят из списка."""
+    def out(self, phone):
+        """Что ждёт этот телефон: [(номер, путь, размер, время)]. Чужого он не видит. Пропавшие с диска сами уходят из списка."""
         with self._lock:
             for k in [k for k, v in self._out.items() if not os.path.isfile(v[0])]:
                 del self._out[k]
-            return [(k, *v) for k, v in self._out.items()]
+            return [(k, *v[:3]) for k, v in self._out.items() if v[3] == phone]
 
-    def clear_out(self):
+    def clear_out(self, phone=None):
         with self._lock:
-            self._out.clear()
+            self._out = {k: v for k, v in self._out.items() if phone is not None and v[3] != phone}
 
-    def _taken(self, key):
+    def _taken(self, key, phone):
         with self._lock:
-            got = self._out.pop(key, None)
+            got = self._out.pop(key) if self._out.get(key, (None,) * 4)[3] == phone else None
         if got:
             self.on_taken(got[0])
         return got is not None
@@ -702,6 +703,7 @@ def _handler(rc):
 
         def do_GET(self):
             has_apk = bool(rc.apk) and os.path.exists(rc.apk)
+            who = rc.knows(self.headers.get("X-Duplio")) if self.app else ""      # странице в браузере файлы не раздаём: чья она, неизвестно
             if self._is("/info"):
                 rc.on_phone()
                 rc._note(self.client_address[0], "на связи")
@@ -710,7 +712,7 @@ def _handler(rc):
                         "app": rc.apk_version if has_apk else 0,
                         "v": 4, "sort": rc.sort, "pc": pc_id(), "name": socket.gethostname(),
                         "out": [{"id": k, "name": os.path.basename(p), "size": size, "ms": ms}
-                                for k, p, size, ms in rc.out()]}
+                                for k, p, size, ms in rc.out(who)]}
                 self._reply(200, json.dumps(info).encode(), "application/json")
             elif self.app and self._is("/live"):
                 server, self.close_connection = rc._server, True
@@ -721,7 +723,7 @@ def _handler(rc):
             elif self._is("/Duplio.apk") and has_apk:
                 with open(rc.apk, "rb") as f:
                     self._reply(200, f.read(), APK_TYPE)
-            elif item := next((o for o in rc.out() if self._is("/out/" + o[0])), None):
+            elif item := next((o for o in rc.out(who) if self._is("/out/" + o[0])), None):
                 self._give(item[1])
             elif not self.app and self._is():
                 rc.on_phone()
@@ -809,7 +811,7 @@ def _handler(rc):
                                 "application/json")
                     return
                 if self._is("/taken"):
-                    self._reply(200 if rc._taken(str(data["id"])) else 404)
+                    self._reply(200 if rc._taken(str(data["id"]), rc.knows(self.headers.get("X-Duplio"))) else 404)
                     return
                 path = next((p for p in rc.folders() if folder_id(p) == data["id"]), None)
             except ConnectionError:

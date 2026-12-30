@@ -982,10 +982,20 @@ g.trashing = 0
 s2_ = g.all[0]
 g.take([s2_])
 check(wait(lambda: s2_.id in g.here) and open(g.here[s2_.id], "rb").read() == hers[s2_.id][1], "«Забрать» — файл со второго, байт в байт")
+give_ = os.path.join(root, "для мамы.txt")
+with open(give_, "wb") as f_:
+    f_.write(b"12")
+real_pick, titles_ = phone_page.QFileDialog.getOpenFileNames, []
+phone_page.QFileDialog.getOpenFileNames = lambda _w, title: (titles_.append(title), ([give_], ""))[1]
+d.btn_send.click()
+phone_page.QFileDialog.getOpenFileNames = real_pick
+check(titles_ == ["Что отправить на «Телефон мамы»"] and len(d.rc.out(HER)) == 1 and not d.rc.out(ME), "файл уходит показанному телефону, другой его не видит")
+check(d.btn_send.text() == "На «Телефон мамы»" and d.btn_unsend.isVisible() and not problems(), f"и на кнопке видно, кому: {d.btn_send.text()} {problems()}")
 shot("gallery_18_two.png")
 ph2.close()
 check(wait(lambda: not g.online) and g.phone == HER and len(g.all) == len(hers), "второй ушёл — галерея осталась на нём, снимки видны")
 d.pick_phone(ME)
+check(not d.btn_unsend.isVisible(), "у первого телефона ничего не ждёт")
 check(wait(lambda: g.online and len(g.all) == mine_) and d.btn_phones.text() == "S24 Ultra" and s2_.id not in g.here, f"вернулся к первому: {len(g.all)} из {mine_}")
 d.pick_phone(HER)
 pump(0.2)

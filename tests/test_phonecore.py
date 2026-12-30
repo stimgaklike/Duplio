@@ -349,19 +349,38 @@ class Phone(Base):
             f.write(data)
         os.utime(src, (1500000000, 1500000000))
         self.rc.on_taken = taken.append
-        self.rc.send_out([src, src, self.dir, src + ".нет"])
+        self.rc.send_out([src, src, self.dir, src + ".нет"], ME)
         out = json.loads(self.ask("GET", f"/app/info")[1])["out"]
         self.assertEqual([(o["name"], o["size"], o["ms"]) for o in out], [("Отпуск 😀.mp4", 3_000_000, 1500000000000)])
         key = out[0]["id"]
         self.assertEqual(self.ask("GET", f"/app/out/{key}"), (200, data))
         self.assertEqual(self.ask("GET", f"/abcdefX/out/{key}")[0], 404)
         self.assertEqual(self.ask("GET", f"/app/out/0123456789abcdef")[0], 404)
-        self.assertEqual((len(self.rc.out()), taken), (1, []))                # отдали — ещё не значит, что сохранил
+        self.assertEqual((len(self.rc.out(ME)), taken), (1, []))                # отдали — ещё не значит, что сохранил
         self.assertEqual([self.post("taken", {"id": key})[0] for _ in range(2)], [200, 404])
-        self.assertEqual((self.rc.out(), taken, os.path.exists(src)), ([], [src], True))
-        self.rc.send_out([src])
+        self.assertEqual((self.rc.out(ME), taken, os.path.exists(src)), ([], [src], True))
+        self.rc.send_out([src], ME)
         os.remove(src)
-        self.assertEqual(self.rc.out(), [])
+        self.assertEqual(self.rc.out(ME), [])
+
+    def test_files_go_only_to_the_chosen_phone(self):
+        her, key = "aabbccddeeff0011", "cd" * 32
+        self.rc.phones.append({"id": her, "name": "Мамин", "secret": key, "added": 0})
+        src = os.path.join(self.dir, "a.txt")
+        with open(src, "wb") as f:
+            f.write(b"1")
+        self.rc.send_out([src], her)
+        (k, *_rest), head = self.rc.out(her)[0], {"X-Duplio": f"{her}.{key}"}
+        self.assertEqual(json.loads(self.ask("GET", "/app/info")[1])["out"], [], "другой телефон о файле не знает")
+        self.assertEqual((self.ask("GET", f"/app/out/{k}")[0], self.post("taken", {"id": k})[0]), (404, 404), "не возьмёт и не отметит")
+        self.rc.browser = True
+        self.assertEqual(json.loads(self.ask("GET", f"/{self.rc.token}/info", **{"X-Duplio": ""})[1])["out"], [], "и странице в браузере не видно")
+        self.assertEqual(self.ask("GET", f"/app/out/{k}", **head), (200, b"1"))
+        self.rc.send_out([src], ME)
+        self.rc.clear_out(ME)
+        self.assertEqual((len(self.rc.out(her)), self.rc.out(ME)), (1, []), "«Отменить» — только у своего")
+        self.rc.unpair(her)
+        self.assertEqual(self.rc.out(her), [], "телефон отключили — файлы его больше не ждут")
 
     def test_computer_does_not_fall_asleep(self):
         calls, real = [], phonecore.stay_awake

@@ -1012,16 +1012,28 @@ class PhonePage(QWidget):
                 self.problem = tr("Приём не включился: {err}", err=e.strerror or e)
         self._show_state()
 
+    def target(self):
+        """Кому отправлять файлы: телефону, который сейчас показан; "" — их несколько, и ни один не выбран."""
+        ids = [p["id"] for p in self.rc.phones]
+        return self.gallery.phone if self.gallery.phone in ids else ids[0] if len(ids) == 1 else ""
+
     def send_to_phone(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, tr("Что отправить на телефон"))
+        if not self.target():                            # сначала — какому: выбранный так и останется выбранным
+            menu = U.Menu(self, self.colors)
+            for p in self.rc.phones:
+                menu.addAction(short_name(p["name"]).replace("&", "&&"), lambda q=p["id"]: (self.pick_phone(q), self.send_to_phone()))
+            U.drop(menu, self.btn_send)
+            return
+        to = self.target()                               # пока выбирают файлы, показать могли и другой телефон
+        paths, _ = QFileDialog.getOpenFileNames(self, tr("Что отправить на «{name}»", name=self._phone_name(to)))
         if paths and self.rc.on:
-            self.rc.send_out(paths)
+            self.rc.send_out(paths, to)
             self._ring(0, "wait")
             self.step_text.setText(tr("Открой Duplio на телефоне и нажми «Сохранить»."))
             self._show_out()
 
     def unsend(self):
-        self.rc.clear_out()
+        self.rc.clear_out(self.target())
         self._ring(0, "wait")
         self.step_text.setText(self._waiting())
         self._show_out()
@@ -1039,7 +1051,7 @@ class PhonePage(QWidget):
 
     def _rest(self, sure=False):
         """Ничего не идёт и сказать нечего — под именем снова, есть ли связь. sure — и вместо итога."""
-        if sure and self.rc.on and not self.busy and not self.rc.out():
+        if sure and self.rc.on and not self.busy and not self.rc.out(self.target()):
             self._ring(0, "wait")
             self.step_text.setText(self._waiting())
         elif self.step_text.text() in (tr("Жду файлы"), tr("Жду телефон"), tr("На связи"), tr("Не на связи"), tr("Телефон подключён"),
@@ -1053,17 +1065,22 @@ class PhonePage(QWidget):
             self.bar.look(kind)
 
     def _taken(self):
-        if not self.rc.out():
+        if not self.rc.out(self.target()):
             self._ring(1000, "done")
             self.step_text.setText(tr("Телефон всё забрал"))
         self._show_out()
 
     def _show_out(self):
         """Кнопка отправки и сколько файлов телефон ещё не забрал."""
-        n = len(self.rc.out())
+        n, many = len(self.rc.out(self.target())), len(self.rc.phones) > 1 and self.target()
         self.btn_unsend.setText(tr("Ждут телефон: {n} · Отменить", n=num(n)))
         self.btn_unsend.setVisible(self.rc.on and n > 0)
         self.btn_send.setVisible(self.rc.on and bool(self.rc.phones))
+        name = self._phone_name(self.target()) if many else ""
+        fm = QFontMetrics(self.btn_send.font())
+        self.btn_send.setText(tr("На «{name}»", name=fm.elidedText(name, Qt.ElideRight, SIDE_W - 64 - fm.horizontalAdvance(tr("На «{name}»", name="")))) if many
+                              else tr("Отправить на телефон"))
+        self.btn_send.setToolTip(tr("Файлы уйдут на «{name}»", name=name) if many else "")
 
     def turn_off(self):
         self.net.stop()
@@ -1154,6 +1171,9 @@ class PhonePage(QWidget):
         self._linked(phone)
         self.show_view("gallery")
         self._show_code()
+        self._show_out()
+        if self.rc.out(phone):
+            self.step_text.setText(tr("Открой Duplio на телефоне и нажми «Сохранить»."))
 
     def drop_phone(self, phone):
         if self.busy:

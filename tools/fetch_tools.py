@@ -47,8 +47,8 @@ MIRROR = f"{GH}/stimgaklike/Duplio/releases/download/deps"
 # Приложение для телефона: исходники и ключ подписи — отдельно, сюда идёт готовый подписанный файл. Лежит только в своём релизе.
 # Своя сборка в phone\\ (она бывает новее) не трогается. Новая версия: файл — в релиз deps, здесь — имя, код, размер, SHA-256.
 PHONE = os.path.join(ROOT, "phone")
-APK = dict(name="приложение для телефона", url=f"{MIRROR}/Duplio-0.8.23.apk", code=31,
-           size=455193, sha256="15b8e566b79c5c0b021ae2e0a685ecea1b539e305e19e142f443f485f41ccca8")
+APK = dict(name="приложение для телефона", url=f"{MIRROR}/Duplio-0.8.24.apk", code=32,
+           size=455193, sha256="ab374aebb8788d5259f44c3e2bfd3b4fef4c70492629bbc3bd070d48293304d8")
 
 
 def fetch_apk():
