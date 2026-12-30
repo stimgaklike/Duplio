@@ -114,8 +114,8 @@ class LiveLink(Base):
         livecore.DEAD = 1.2
         p = Phone(self.rc.port)
         self.addCleanup(p.close)
-        self.assertTrue(self.until(lambda: self.rc.live.about(ME)["drops"] == 1))
-        self.assertIn(";связи нет;молчит\n", self.table())
+        self.assertTrue(self.until(lambda: ";связи нет;молчит\n" in self.table()), self.table())      # строка пишется чуть позже счёта
+        self.assertEqual(self.rc.live.about(ME)["drops"], 1)
 
     def test_new_call_replaces_the_dead_one(self):
         a = Phone(self.rc.port)
