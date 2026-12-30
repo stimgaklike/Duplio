@@ -282,6 +282,14 @@ def like(c, want, tol=60):
 
 pump()
 check(d.rc.on and not d.places.isVisible() and d.step_text.text() == "Жду файлы" and d.idle.isVisible(), "телефон связь не держит — галереи на вкладке нет")
+d.rc.phones[0]["at"] = ["127.0.0.1", 9]
+d._linked("")
+check(d.idle.isVisible() and d.idle.text().startswith("Телефон пока не на связи") and d.step_text.text() == "Не на связи" and not problems(),
+      f"телефон держал связь, но её нет — так и сказано: {d.step_text.text()} {problems()}")
+shot("gallery_0_away.png")
+del d.rc.phones[0]["at"]
+d._linked("")
+check(d.idle.text().startswith("Телефон подключён") and d.step_text.text() == "Жду файлы", "без постоянной связи — прежняя подсказка")
 ph = FakePhone()
 start = time.time()
 check(wait(lambda: len(g.model.items) == 3000), "телефон на связи — список снимков пришёл сам")
@@ -560,6 +568,38 @@ check(spaces() == [("день", phone_page.SHOT_GAP + phone_page.DAY_H), ("ря�
 g.view.clearSelection()
 icons_ = [g.btn_all, g.btn_trash, g.btn_take, g.btn_look, d.btn_clear, d.btn_all]
 check(all(not b.text() and b.toolTip() and b.accessibleName() for b in icons_), "кнопки — значками, слова — в подсказке")
+
+# «Каждый раз спрашивать, куда»
+pick_ = [s for s in g.model.items if s.id not in g.here and not s.video][40:42]
+picked_, asked_dirs, real_ask = os.path.join(to, "..", "Отпуск-" + os.path.basename(to)), [], phone_page.QFileDialog.getExistingDirectory
+picked_ = os.path.normpath(picked_)
+os.makedirs(picked_)
+atexit.register(shutil.rmtree, picked_, True)
+answer_ = [""]
+phone_page.QFileDialog.getExistingDirectory = lambda _w, title, start: (asked_dirs.append((title, start)), answer_[0])[1]
+d.ask.click()
+check(cfg["phone_ask"] and d.ask.isChecked(), "включил «Каждый раз спрашивать, куда»")
+n = ph.said.count("get")
+g.take(pick_)
+pump(0.2)
+check(asked_dirs == [("Куда сохранить: 2 файла", d.rc.folder)] and ph.said.count("get") == n and not g.asked, f"спросил; «Отмена» — ничего не едет: {asked_dirs}")
+answer_[0], main_ = picked_, d.rc.folder
+g.take(pick_)
+check(wait(lambda: all(s.id in g.here for s in pick_)), "выбрал папку — забрал, и галерея это знает")
+check(sorted(os.listdir(picked_)) == sorted(s.name for s in pick_) and d.rc.folder == main_ == d.folder_from_cfg(), "лежат в выбранной, а общая папка прежняя")
+d.ask.click()
+n = len(asked_dirs)
+rest_ = [s for s in g.model.items if s.id not in g.here and not s.video][50:51]
+g.take(rest_)
+check(wait(lambda: rest_[0].id in g.here) and len(asked_dirs) == n and os.path.dirname(g.here[rest_[0].id]) == main_, "выключил — сразу в общую, без вопроса")
+phone_page.QFileDialog.getExistingDirectory = real_ask
+wait(lambda: not d.busy)
+for s in pick_ + rest_:                                   # дальше — с чистого листа
+    os.remove(g.here[s.id])
+cfg["phone_folders"] = []
+d.clear_list()
+g.files_came()
+wait(lambda: not any(s.id in g.here for s in pick_ + rest_))
 
 # «Забрать» можно остановить
 slow_[0] = 0.4

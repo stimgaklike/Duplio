@@ -50,6 +50,8 @@ DEFAULTS = {
     "phone_token": "",           # код страницы установки в адресе
     "phones": [],                # подключённые телефоны: номер, имя, ключ; связаны, пока их не отключат
     "phone_sort": False,         # раскладывать принятое: «Фото», «Видео», «Документы»…
+    "phone_ask": False,          # «Забрать на ПК» каждый раз спрашивает, в какую папку
+    "phone_ask_dir": "",         # какую выбрали в прошлый раз: с неё окно и начинает
     "phone_size": "medium",      # карточки снимков: small, medium, big
     "phone_days": True,          # галерея по дням; нет — все снимки подряд
     "phone_names": False,        # в галерее — имя под снимком
@@ -108,7 +110,7 @@ def sanitize(data):
     if not isinstance(data.get("convert_custom"), dict):
         data["convert_custom"] = {}
     for key in ("tray_hint_shown", "check_updates", "dl_agreed", "dl_allowed", "convert_beside", "phone_on",
-                "phone_sort", "phone_browser", "phone_days", "phone_names"):
+                "phone_sort", "phone_ask", "phone_browser", "phone_days", "phone_names"):
         if not isinstance(data.get(key), bool):
             data[key] = DEFAULTS[key]
     ck = data.get("compress_kinds")
@@ -118,7 +120,7 @@ def sanitize(data):
     if not isinstance(mg, list) or not set(mg) <= META_GROUPS:
         data["meta_groups"] = list(DEFAULTS["meta_groups"])
     for key in ("last_folder", "compress_folder", "meta_folder", "meta_copies", "dl_folder", "convert_folder",
-                "phone_folder", "phone_token"):
+                "phone_folder", "phone_ask_dir", "phone_token"):
         if not isinstance(data.get(key), str):
             data[key] = ""
     dr = data.get("dup_recent")

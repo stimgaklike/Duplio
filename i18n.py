@@ -490,6 +490,9 @@ EN = {
     "В трее поиск, сжатие и приём с телефона продолжаются.": "In the tray, scanning, compression and receiving from the phone continue.",
     "Снять выделение": "Clear selection",
     "Раскладывать по видам": "Sort by type",
+    "Каждый раз спрашивать, куда": "Ask where to save each time",
+    "Когда забираешь снимки отсюда. Отправленное с телефона ложится в папку выше.": "When you copy photos from here. Files sent from the phone go to the folder above.",
+    "Куда сохранить: {n} {files}": "Where to save: {n} {files}",
     "В папки «Фото», «Видео», «Документы» и другие": "Into folders: Photos, Videos, Documents and others",
     "Без приложения, со страницы": "Without the app, from a web page",
     "Файлы отправляют прямо из браузера телефона. Такая передача не шифруется.":
@@ -988,6 +991,7 @@ EN = {
     "Убрать из очереди": "Remove from the queue",
     "Настройки приёма": "Receiving settings",
     "Телефон подключён — снимки и файлы появятся здесь.\n\nНа телефоне открой Duplio и нажми «Отправить» или выбери снимки в Галерее: «Поделиться» → Duplio.": "The phone is connected — photos and files will appear here.\n\nOn the phone, open Duplio and tap “Send”, or pick photos in the Gallery: “Share” → Duplio.",
+    "Телефон пока не на связи.\n\nОткрой на нём Duplio — и снимки появятся здесь.": "The phone isn't connected yet.\n\nOpen Duplio on it and its photos will appear here.",
     "Подключить телефон": "Connect a phone",
     "Подключить ещё телефон": "Connect another phone",
     "Назад": "Back",

@@ -646,13 +646,15 @@ class PhonePage(QWidget):
         root.addWidget(self.stack, 1)
         self._build_code()
         self._build_files()
-        self.idle = U.label(tr("Телефон подключён — снимки и файлы появятся здесь.\n\nНа телефоне открой Duplio и нажми "
-                               "«Отправить» или выбери снимки в Галерее: «Поделиться» → Duplio."), "empty", wrap=True)
+        self.idle_text = tr("Телефон подключён — снимки и файлы появятся здесь.\n\nНа телефоне открой Duplio и нажми "
+                            "«Отправить» или выбери снимки в Галерее: «Поделиться» → Duplio.")
+        self.idle = U.label(self.idle_text, "empty", wrap=True)
         self.idle.setAlignment(Qt.AlignCenter)
         self._page(self.idle)
         self.gallery = gallery_view.Gallery(self.colors, self._tell, self.recent, ShotsView(), ShotCell, self._look_button(True), self._more_button())
         self.rc.live.on_trash = lambda _phone, what: self.gallery.bridge.trash.emit(what)
         self.gallery.enough = self.rc.enough
+        self.gallery.where_to = self._where_to
         self.gallery.quiet = lambda: bool((self.rc.live.about(self.gallery.phone) or {}).get("quiet"))
         self.rc.loans, self.rc.live.on_lend = self.gallery.loans, self.gallery.lend_refused
         self.rc.films = self.gallery.films
@@ -759,6 +761,10 @@ class PhonePage(QWidget):
         self.sort.setChecked(self.rc.sort)
         self.sort.toggled.connect(self._sort)
         self.sort.setToolTip(tr("В папки «Фото», «Видео», «Документы» и другие"))
+        self.ask = U.PopupRow(tr("Каждый раз спрашивать, куда"))
+        self.ask.setChecked(bool(self.cfg.get("phone_ask")))
+        self.ask.toggled.connect(lambda on: self._save("phone_ask", on))
+        self.ask.setToolTip(tr("Когда забираешь снимки отсюда. Отправленное с телефона ложится в папку выше."))
         self.browser = U.PopupRow(tr("Без приложения, со страницы"))
         self.browser.setChecked(self.rc.browser)
         self.browser.toggled.connect(self._browser)
@@ -768,7 +774,7 @@ class PhonePage(QWidget):
         self.btn_off = QPushButton(tr("Выключить приём"))
         self.btn_off.clicked.connect(lambda: (self.more.hide(), self.toggle()))
         self.btn_off.setToolTip(tr("Приём работает и из трея. В чужом Wi\u2011Fi его лучше выключить."))
-        for w in (where, self.sort, self.browser, line, self.btn_off):
+        for w in (where, self.ask, self.sort, self.browser, line, self.btn_off):
             self.more.lay.addWidget(w)
 
     def _pick_folder(self):
@@ -903,6 +909,22 @@ class PhonePage(QWidget):
         if d:
             self.set_folder(d)
 
+    def _where_to(self, shots):
+        """«Забрать на ПК»: в заранее выбранную папку или спросить. False — человек передумал."""
+        if not self.cfg.get("phone_ask"):
+            return True
+        last = self.cfg.get("phone_ask_dir") or self.rc.folder
+        start = last if os.path.isdir(last) else os.path.expanduser("~")
+        d = QFileDialog.getExistingDirectory(self, tr("Куда сохранить: {n} {files}", n=num(len(shots)), files=plural(len(shots), "файл|файла|файлов", "file|files")), start)
+        if not d:
+            return False
+        d = os.path.normpath(d)
+        self._save("phone_ask_dir", d)
+        self._remember(d)                                # среди недавних: галерея узнает там забранное
+        self._save("phone_folders", self.cfg["phone_folders"])
+        self.rc.want([(s.name, s.size, s.mtime) for s in shots], d)
+        return True
+
     def open_folder(self):
         try:
             os.makedirs(self.rc.folder, exist_ok=True)
@@ -957,7 +979,13 @@ class PhonePage(QWidget):
         self.step_text.setText(self._waiting())
         self._show_out()
 
+    def _away(self):
+        """Телефон держит постоянную связь, но сейчас её нет: компьютер только включился или телефон не дома."""
+        return not self.gallery.online and any(p.get("at") for p in self.rc.phones)
+
     def _waiting(self):
+        if self._away():
+            return tr("Не на связи")
         if self.rc.phones and self.gallery.phone:
             return tr("На связи") if self.gallery.online else tr("Не на связи")
         return tr("Жду файлы") if self.rc.phones or self.rc.browser else tr("Жду телефон")
@@ -1088,6 +1116,7 @@ class PhonePage(QWidget):
         can = on and phones and bool(self.gallery.phone)
         page = 0 if self.linking else 3 if can and self.view != "files" else 1 if has else 4 if not on else 2 if phones else 0
         self.stack.setCurrentIndex(page)
+        self.idle.setText(tr("Телефон пока не на связи.\n\nОткрой на нём Duplio — и снимки появятся здесь.") if self._away() else self.idle_text)
         self.side.setVisible(on and phones or has)
         self.places.setVisible(can)
         self.gap.setVisible(not can)
@@ -1291,7 +1320,7 @@ class PhonePage(QWidget):
         self.step_text.setText(tr("Принято: {n} · {size}", n=num(n), size=dupcore.human_size(size)) if n >= total else
                                tr("Принято {n} из {total} — остальное телефон не прислал", n=num(n), total=num(total)))
         if n:
-            self.finished.emit(n, size, self.rc.folder)
+            self.finished.emit(n, size, self.rc.last_folder)
 
     # ---------- список
 

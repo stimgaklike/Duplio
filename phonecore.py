@@ -55,6 +55,7 @@ APK_TYPE = "application/vnd.android.package-archive"
 CLOUD = 0x1000 | 0x40000 | 0x400000      # файл только в облаке (OneDrive): чтение начало бы его скачивать
 CALLS = (0, 2, 10, 60)           # включились — зовём телефоны, которые держат связь: на этих секундах, потом раз в CALL_EVERY
 CALL_EVERY = 300
+SLEPT = 30                       # поток ответов молчал столько секунд — компьютер спал: зовём, как при включении
 AWAKE_EVERY = 20                 # так часто напоминаем Windows, что компьютер занят
 
 
@@ -238,6 +239,8 @@ class Receiver:
         self.on_file = lambda path, size: None
         self.on_phone = lambda: None     # телефон открыл страницу или приложение
         self.folders = lambda: [self.folder]     # из чего телефон может выбрать
+        self._wanted = {}                # (имя, размер) → [(время, папка)]: куда человек просил сохранить именно эти файлы
+        self.last_folder = folder        # куда лёг последний файл: её открывает уведомление
         self.on_folder = lambda path: None       # телефон выбрал другую папку
         self.on_clash = lambda old, new: None    # имя было занято: (прежний файл, как лёг новый)
         self.on_taken = lambda path: None        # телефон забрал файл, который ему отправили
@@ -330,11 +333,16 @@ class Receiver:
                 return
             s.settimeout(0.5)
             calls, began = iter(CALLS), time.monotonic()
-            due = next(calls)
+            due, wide, seen = next(calls), False, began
             while self._server is server:
-                if time.monotonic() - began >= due:
-                    self._call(s)
-                    due = next(calls, due + CALL_EVERY)
+                now = time.monotonic()
+                if now - seen > SLEPT:
+                    calls, began, wide = iter(CALLS), now, False
+                    due = next(calls)
+                seen = now
+                if now - began >= due:
+                    self._call(s, wide)
+                    due, wide = next(calls, due + CALL_EVERY), True
                 try:
                     data, who = s.recvfrom(512)
                     if m := re.fullmatch(rb"duplio\?0 ([0-9a-f]{16})", data):     # «есть тут кто?» — только «есть»: ни имени, ни кода
@@ -362,16 +370,26 @@ class Receiver:
                 mine["at"] = at
             self.on_pair()
 
-    def _call(self, sock):
-        """Мы включились (или связь пропала) — позвать телефоны, которые её держали: сами они нас не ищут, берегут батарею."""
+    def _call(self, sock, wide=False):
+        """Мы включились (или связь пропала) — позвать телефоны, которые её держали: сами они нас не ищут, берегут батарею.
+        wide — по прежнему адресу не ответил: роутер мог выдать новый, зовём по всей домашней сети. Не общим криком:
+        его телефон с погашенным экраном не слышит. Чужой зов не поймёт — он подписан ключом телефона."""
         for p in list(self.phones):
             if not isinstance(p.get("at"), list) or (self.live.about(p["id"]) or {}).get("on"):
                 continue
             here = f"{secrets.token_hex(8)} {self.ip} {self.port}"
             try:
-                sock.sendto(f"duplio!3 {here} {securecore.seal(p['secret'], 'call ' + here)}".encode(), tuple(p["at"]))
-            except (OSError, TypeError, ValueError, OverflowError):
-                pass
+                last, port = p["at"]
+                text = f"duplio!3 {here} {securecore.seal(p['secret'], 'call ' + here)}".encode()
+            except (TypeError, ValueError):
+                continue
+            net = self.ip.rpartition(".")[0]
+            others = [f"{net}.{i}" for i in range(1, 255)] if wide else []
+            for ip in [last] + [x for x in others if x not in (last, self.ip)]:
+                try:
+                    sock.sendto(text, (ip, port))
+                except (OSError, TypeError, ValueError, OverflowError):
+                    pass
 
     def _note(self, ip, what):
         """В журнал — кто стучался и чем кончилось; одно и то же с одного адреса — раз за включение."""
@@ -436,6 +454,21 @@ class Receiver:
         """Папка, которую выбрал этот телефон; не выбирал или её больше нет в списке — общая."""
         return next((p for p in self.folders() if folder_id(p) == wanted), self.folder) if wanted else self.folder
 
+    def want(self, files, folder):
+        """Эти файлы телефона [(имя, размер, время в мс)] — в свою папку: её выбрали в окне, она важнее выбора телефона."""
+        with self._lock:
+            for name, size, ms in files:
+                self._wanted.setdefault((_key(clean_name(name)), size), []).append((ms, folder))
+
+    def _wish(self, name, size, ms, done=False):
+        """Папка, выбранная для этого файла, или None. done — лёг: просьба выполнена."""
+        with self._lock:
+            rows = self._wanted.get((_key(name), size), [])
+            got = next((r for r in reversed(rows) if abs(r[0] - ms) <= 2000), None)
+            if got and done:
+                rows.remove(got)
+            return got[1] if got else None
+
     def send_out(self, paths):
         """Положить файлы для телефона. Телефон заберёт сам: постучаться к нему отсюда нельзя."""
         with self._lock:
@@ -497,6 +530,7 @@ class Receiver:
         with self._lock:
             self._total = self._done
             self._cut = set(self._seen)
+            self._wanted.clear()
 
     def plan(self):
         """Сколько байт всего ждём; телефон не сказал (приложение до 0.8.17, страница) — 0."""
@@ -791,10 +825,13 @@ def _handler(rc):
             if not re.fullmatch(r"\d{1,15}", size):
                 self._reply(411)
                 return
-            size, folder = int(size), rc.where(self.headers.get("X-To"))
+            size, ms = int(size), self.headers.get("X-Mtime", "")
+            ms = int(ms) if re.fullmatch(r"-?\d{1,15}", ms) else None
             total = self.headers.get("X-Total", "")
             total = int(total) if re.fullmatch(r"\d{1,6}", total) else 1
             name = clean_name(unquote(self.headers.get("X-Name", "")))
+            wish = rc._wish(name, size, ms) if self.app and ms is not None else None
+            folder = wish or rc.where(self.headers.get("X-To"))
             key = object()
             part = os.path.join(folder, f".duplio-{secrets.token_hex(8)}.part")
             plan = self.headers.get("X-Bytes", "")
@@ -814,11 +851,14 @@ def _handler(rc):
                         left -= len(data)
                         rc._step(key, len(data))
                 try:
-                    ms = int(self.headers.get("X-Mtime", ""))
-                    os.utime(part, (ms / 1000, ms / 1000))
+                    if ms is not None:
+                        os.utime(part, (ms / 1000, ms / 1000))
                 except (ValueError, OSError, OverflowError):
                     pass                                   # без даты файл всё равно целый
-                path = place(part, rc.place_for(folder, name), name)
+                path = place(part, folder if wish else rc.place_for(folder, name), name)
+                rc.last_folder = folder
+                if wish:
+                    rc._wish(name, size, ms, done=True)
                 if os.path.basename(path) != name:       # имя занято: лёг рядом, что с ним делать — спросит окно
                     rc.on_clash(os.path.join(os.path.dirname(path), name), path)
                 rc.on_file(path, size)               # раньше _end: пачка не закончится без этого файла

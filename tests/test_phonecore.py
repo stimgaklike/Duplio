@@ -482,6 +482,22 @@ class Count(Base):
         put("d", "3", 50)
         self.assertEqual(self.rc.plan(), 50)
 
+    def test_wanted_files_go_to_their_own_folder(self):
+        """«Каждый раз спрашивать»: в выбранную папку — только те файлы, для которых её выбрали, и один раз."""
+        other = os.path.join(self.to, "Отпуск")
+        self.rc.sort = True                              # выбрал папку сам — внутри неё не раскладываем
+        self.rc.want([("a.jpg", 3, 5_000_000), ("b.jpg", 3, 5_000_000)], other)
+        self.assertEqual(self.put("a.jpg", b"123", total=1, mtime=5_000_900), 200)
+        self.assertEqual(os.listdir(other), ["a.jpg"])
+        self.assertEqual(self.rc.last_folder, other)
+        self.put("b.jpg", b"123", batch="2", mtime=9_000_000)      # имя и размер те же, а снимок другой
+        self.put("a.jpg", b"123", batch="3", mtime=5_000_000)      # просьба уже выполнена
+        self.assertEqual(os.listdir(other), ["a.jpg"])
+        self.assertEqual(self.rc.last_folder, self.rc.folder)
+        self.rc.enough()
+        self.put("b.jpg", b"123", batch="4", mtime=5_000_000)
+        self.assertEqual(os.listdir(other), ["a.jpg"], "отменили — просьбы больше нет")
+
     def test_new_pack_after_an_abandoned_one(self):
         self.put("a", b"1", batch="1", total=50)
         self.put("b", b"1", batch="2", total=1)

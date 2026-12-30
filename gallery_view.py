@@ -256,6 +256,7 @@ class Gallery(QWidget):
         self.colors, self.say, self.folders = colors, say, folders
         self.online, self.watching, self.phone, self.access = False, False, "", 2
         self.here, self.asked, self.images, self.count_no = {}, set(), {}, 0
+        self.where_to = lambda shots: True               # спросить, куда сохранить; False — передумали
         self.can_stop, self.enough = False, lambda: None      # умеет ли телефон остановиться; «больше не ждём» — приёму
         self.loaded = False
         self.lock = threading.Lock()
@@ -530,8 +531,11 @@ class Gallery(QWidget):
 
     def take(self, shots):
         """Забрать сами файлы: телефон пришлёт их обычной отправкой, уже лежащее — не повторит."""
-        want = [s.id for s in shots if s.id not in self.here and s.id not in self.asked]
-        if want and self.say({"do": "get", "ids": want}):
+        new = [s for s in shots if s.id not in self.here and s.id not in self.asked]
+        if not new or not self.online or not self.where_to(new):     # папку спросили, а человек передумал
+            return
+        want = [s.id for s in new]
+        if self.say({"do": "get", "ids": want}):
             self.asked |= set(want)
             log.info("Галерея телефона: забираю %d", len(want))
             self.view.leave()

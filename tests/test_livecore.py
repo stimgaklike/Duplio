@@ -171,6 +171,44 @@ class LiveLink(Base):
         self.assertTrue(self.until(lambda: "at" not in self.rc.phones[0]), "выключил связь — больше не зовём")
         p.close()
 
+    def ear(self, ip):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(s.close)
+        s.bind((ip, 0))
+        s.settimeout(3)
+        return s
+
+    def test_call_finds_the_phone_at_its_new_address(self):
+        """Роутер выдал телефону новый адрес: по старому тишина — второй зов идёт по всей домашней сети."""
+        ear = self.ear("127.0.0.77")
+        phonecore.CALLS, phonecore.CALL_EVERY = (0, 1), 60
+        port = self.rc.port
+        self.rc.stop()
+        self.rc.phones[0]["at"] = ["127.0.0.29", ear.getsockname()[1]]
+        began = time.monotonic()
+        self.rc.start("127.0.0.1", port)
+        text, _ = ear.recvfrom(256)
+        self.assertGreater(time.monotonic() - began, 0.7, "сначала — только по прежнему адресу")
+        self.assertTrue(text.startswith(b"duplio!3 "), text)
+
+    def test_calls_again_after_sleep(self):
+        """Компьютер проснулся: зовём сразу, а не через CALL_EVERY."""
+        ear = self.ear("127.0.0.1")
+        phonecore.CALLS, phonecore.CALL_EVERY = (0,), 600
+        port = self.rc.port
+        self.rc.stop()
+        self.rc.phones[0]["at"] = ["127.0.0.1", ear.getsockname()[1]]
+        old = phonecore.SLEPT
+        self.addCleanup(setattr, phonecore, "SLEPT", old)
+        self.rc.start("127.0.0.1", port)
+        ear.recvfrom(256)
+        ear.settimeout(1.5)
+        with self.assertRaises(TimeoutError, msg="не спали — лишний раз не зовём"):
+            ear.recvfrom(256)
+        phonecore.SLEPT = 0.1                       # обычный круг в 0,5 с теперь выглядит как сон
+        ear.settimeout(3)
+        self.assertTrue(ear.recvfrom(256)[0].startswith(b"duplio!3 "))
+
     def test_unpaired_phone_is_cut_off(self):
         p = Phone(self.rc.port)
         self.addCleanup(p.close)
