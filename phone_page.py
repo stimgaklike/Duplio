@@ -29,6 +29,7 @@ import ui_util as U
 from compress_page import WrapLabel
 from glyphs import GlyphButton, Ring, pixmap
 from i18n import num, plural, tr
+from pair_dialog import PairDialog
 from logs import log
 from thumbs import Thumbs
 
@@ -529,20 +530,6 @@ class PhoneBridge(QObject):
     paired = Signal()
     linked = Signal(str)
     ask = Signal()                        # телефон просится — сверить код
-
-
-class PairDialog(U.Modal):
-    """Телефон просится: код должен быть таким же на его экране. Enter — «Отмена»: подключать не глядя нельзя."""
-
-    def __init__(self, parent, name, code):
-        super().__init__(parent, "ask", tr("Подключить «{name}»?", name=name),
-                         [tr("Такой же код должен быть на телефоне. Другой код или телефон не твой — нажми «Отмена»."),
-                          "⚠ " + tr("Подключённый телефон сможет присылать сюда файлы.")])
-        self.code = U.label(code, "pairCode")
-        self.code.setAlignment(Qt.AlignCenter)
-        self.col.insertWidget(1, self.code)
-        self.button(tr("Отмена"), False, default=True)
-        self.button(tr("Код совпадает"), True, "accent")
 
 
 class PhonePage(QWidget):
@@ -1086,7 +1073,7 @@ class PhonePage(QWidget):
         top = self.window()
         if (not top.isVisible() or top.isMinimized()) and hasattr(top, "bring_back"):
             top.bring_back()
-        self.pairing = PairDialog(self, *got)
+        self.pairing = PairDialog(self, short_name(got[0]), got[1])
         yes = self.pairing.ask()
         self.pairing = None
         if self.rc.asking() == got:                      # не чужой вопрос, появившийся следом

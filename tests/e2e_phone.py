@@ -32,6 +32,7 @@ qapp = QApplication(sys.argv)
 
 from PySide6.QtCore import QTimer  # noqa: E402
 import app  # noqa: E402
+from pair_dialog import PairArt  # noqa: E402
 import e2e_isolate  # noqa: E402,F401  — рабочие папки всех вкладок временные
 import phone_page  # noqa: E402
 import phonecore  # noqa: E402
@@ -209,8 +210,11 @@ check(not problems(), f"раскладка с QR-кодом {problems()}")
 shot("phone_2_qr.png")
 def look_(dlg):
     pump(0.2)
-    check(dlg.title.text() == "Подключить «Galaxy S24 Ultra»?" and dlg.code.font().pixelSize() == 38, f"вопрос с именем и крупным кодом: {dlg.code.text()}")
+    check(dlg.title.text() == "Подключить «Galaxy S24 Ultra»?" and dlg.code.isVisible() and not dlg.findChild(ui_util.Sign).isVisible(), f"вопрос с именем и кодом плитками: {dlg.code.text()}")
     check(next(b for b in dlg.findChildren(QPushButton) if b.isDefault()).text() == "Отмена", "Enter не подключает")
+    mid_, both_ = dlg.width() / 2, [b for b in dlg.findChildren(QPushButton) if b.isVisible()]
+    check(all(abs(x.mapTo(dlg, x.rect().center()).x() - mid_) < 2 for x in (dlg.code, dlg.title, dlg.findChild(PairArt))) and abs(both_[0].width() - both_[1].width()) < 2, "всё по центру, кнопки одной ширины")
+    check(all(dlg.rect().contains(x.geometry()) for x in both_), "кнопки внутри окна")
     dlg.grab().save(os.path.join(shots, "phone_2_pair.png"))
 
 

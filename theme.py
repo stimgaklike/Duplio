@@ -238,7 +238,6 @@ QTextBrowser {{ background: {c['bg']}; border: 1px solid {c['border']}; border-r
 QDialog {{ background: {c['bg']}; }}
 QDialog#modal {{ background: transparent; }}
 QDialog#modal QLabel#modalTitle {{ font-size: 19px; font-weight: 700; }}
-QDialog#modal QLabel#pairCode {{ font-size: 38px; font-weight: 700; color: {c['ink']}; }}
 QDialog#modal QPushButton {{ padding: 9px 18px; }}
 QFrame#modalWarn {{ background: {c['tab_warn']}; border: none; border-radius: 10px; }}
 QMenu {{ background: {c['surface']}; border: 1px solid {c['border']}; padding: 4px; }}
