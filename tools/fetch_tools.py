@@ -1,4 +1,4 @@
-"""Скачивает программы для сжатия в third_party\\ (в git не попадают): jpegtran, oxipng, ffmpeg.
+"""Скачивает в third_party\\ программы для сжатия (jpegtran, oxipng, ffmpeg) и в phone\\ — приложение для телефона. В git их нет.
 
 Версии закреплены, у каждого файла — размер и SHA-256: чужой или подменённый файл не ляжет.
 Запуск: python tools/fetch_tools.py   (повторный запуск ничего не качает, если всё на месте)
@@ -44,7 +44,27 @@ TOOLS = [
 MIRROR = f"{GH}/stimgaklike/Duplio/releases/download/deps"
 
 
+# Приложение для телефона: исходники и ключ подписи — отдельно, сюда идёт готовый подписанный файл. Лежит только в своём релизе.
+# Своя сборка в phone\\ (она бывает новее) не трогается. Новая версия: файл — в релиз deps, здесь — имя, код, размер, SHA-256.
+PHONE = os.path.join(ROOT, "phone")
+APK = dict(name="приложение для телефона", url=f"{MIRROR}/Duplio-0.8.21.apk", code=29,
+           size=451097, sha256="d3cc889a15edbcdda2c750c5971e73a3a47af6645bf57dfde674dd4339e7a206")
+
+
+def fetch_apk():
+    apk = os.path.join(PHONE, "Duplio.apk")
+    if os.path.exists(apk) and os.path.exists(apk + ".version"):
+        print(f"{APK['name']}: на месте" + ("" if _sha(apk) == APK["sha256"] else " (своя сборка, не из выпуска)"))
+        return
+    print(f"{APK['name']}:")
+    shutil.copyfile(_download(APK), apk)
+    with open(apk + ".version", "w", encoding="ascii") as f:      # по номеру приложение узнаёт об обновлении
+        f.write(str(APK["code"]))
+
+
 def urls(t):
+    if t is APK:
+        return [t["url"]]
     return [f"{MIRROR}/{t['url'].rsplit('/', 1)[1]}", t["url"]]
 
 
@@ -125,6 +145,7 @@ def main():
         with open(stamp, "w") as f:
             f.write(t["sha256"])
         print(f"  готово: {', '.join(sorted(os.listdir(dest)))}")
+    fetch_apk()
 
 
 if __name__ == "__main__":

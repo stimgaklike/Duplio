@@ -38,5 +38,8 @@ for name in ("jpegtran", "oxipng", "ffmpeg"):
         sys.exit(f"Нет third_party\\{name}: сначала python tools/fetch_tools.py")
     shutil.copytree(src, os.path.join(internal, "third_party", name), dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns(".sha256"))
+for name in ("Duplio.apk", "Duplio.apk.version"):      # без номера телефон не узнает о новой версии
+    if not os.path.exists(os.path.join(internal, "phone", name)):
+        sys.exit(f"Нет phone\\{name}: сначала python tools/fetch_tools.py")
 print("Программы для сжатия положены в _internal\\third_party")
 sys.exit(0)
