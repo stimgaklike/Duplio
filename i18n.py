@@ -1064,6 +1064,8 @@ EN = {
     "Жду телефон": "Waiting for a phone",
     "Очистить": "Clear",
     "Убрать всё из списка. Файлы останутся в папке.": "Remove everything from the list. The files stay in the folder.",
+    "Выбрать телефон, подключить ещё или отключить": "Choose a phone, connect another or disconnect",
+    "{name} · не на связи": "{name} · offline",
     "Подключить ещё или отключить": "Connect another or disconnect",
     "На связи": "Online",
     "Не на связи": "Offline",

@@ -660,7 +660,7 @@ class PhonePage(QWidget):
         self.idle.setAlignment(Qt.AlignCenter)
         self._page(self.idle)
         self.gallery = gallery_view.Gallery(self.colors, self._tell, self.recent, ShotsView(), ShotCell, self._look_button(True), self._more_button())
-        self.rc.live.on_trash = lambda _phone, what: self.gallery.bridge.trash.emit(what)
+        self.rc.live.on_trash = lambda phone, what: phone == self.gallery.phone and self.gallery.bridge.trash.emit(what)
         self.gallery.enough = self.rc.enough
         self.gallery.where_to = self._where_to
         self.gallery.quiet = lambda: bool((self.rc.live.about(self.gallery.phone) or {}).get("quiet"))
@@ -1129,6 +1129,14 @@ class PhonePage(QWidget):
 
     def phones_menu(self):
         menu = U.Menu(self, self.colors)
+        if len(self.rc.phones) > 1:                      # чьи снимки показывать
+            for p in self.rc.phones:
+                on = (self.rc.live.about(p["id"]) or {}).get("on")
+                act = menu.addAction((short_name(p["name"]) if on else tr("{name} · не на связи", name=short_name(p["name"]))).replace("&", "&&"),
+                                     lambda q=p["id"]: self.pick_phone(q))
+                act.setCheckable(True)
+                act.setChecked(p["id"] == self.gallery.phone)
+            menu.addSeparator()
         menu.addAction(tr("Подключить ещё телефон"), lambda: self.linking or self.link())
         menu.addSeparator()
         for p in self.rc.phones:
@@ -1137,6 +1145,15 @@ class PhonePage(QWidget):
             menu.addSeparator()
             menu.danger(tr("Отключить все телефоны"), self.forget)
         return menu
+
+    def pick_phone(self, phone):
+        """Показать снимки другого телефона. Выбор помним."""
+        self._save("phone_gallery", phone)
+        self.linking = False
+        self.gallery.choose(phone)
+        self._linked(phone)
+        self.show_view("gallery")
+        self._show_code()
 
     def drop_phone(self, phone):
         if self.busy:
@@ -1239,7 +1256,11 @@ class PhonePage(QWidget):
         ready = [p["id"] for p in self.rc.phones if "gallery" in ((s := self.rc.live.about(p["id"])) or {}).get("can", ())
                  and s["on"]]
         first = not self.gallery.phone
-        now = self.gallery.phone if self.gallery.phone in ready else ready[0] if ready else ""
+        mine, chosen = {p["id"] for p in self.rc.phones}, self.cfg.get("phone_gallery")
+        want = self.gallery.phone if self.gallery.phone in mine else chosen if chosen in mine else ""      # сам на другой телефон не перескакивает
+        if want and want != self.gallery.phone:
+            self.gallery.choose(want)
+        now = want if want in ready else ready[0] if ready and not want else ""
         if not now and self.gallery.phone and not any(p["id"] == self.gallery.phone for p in self.rc.phones):
             self.gallery.set_online(True, "")            # телефон отключили совсем — и его снимки со вкладки долой
         if now and phone == now:
@@ -1249,8 +1270,11 @@ class PhonePage(QWidget):
         self.gallery.can_film = "film" in ((self.rc.live.about(now) or {}).get("can") or ()) if now else False
         self.gallery.can_lend = "lend" in ((self.rc.live.about(now) or {}).get("can") or ()) if now else False
         self.gallery.set_online(bool(now), now)
+        for p in set(self.gallery.saved) - mine:         # отключённых не помним
+            self.gallery.forget_phone(p)
         if first and now and not self.grid.count():
             self.view = "gallery"
+        self._name_phone()
         self._rest(sure=bool(self.gallery.phone) and not now)      # связь пропала — это важнее старого итога
         self._show()
         self._watch()
@@ -1280,16 +1304,21 @@ class PhonePage(QWidget):
         """Код на экране — всегда годный: подключился телефон — ключ в нём уже новый."""
         self.qr.set_text(self.rc.url)
         self.address.setText(self.rc.url)
+        self._name_phone()
+        self._show()
+
+    def _name_phone(self):
+        """Имя слева — того телефона, чьи снимки показаны."""
         n = len(self.rc.phones)
-        name = self.rc.phones[0]["name"] if n == 1 else tr("Телефонов: {n}", n=num(n))
+        shown = next((p["name"] for p in self.rc.phones if p["id"] == self.gallery.phone or n == 1), "")
+        name = shown or tr("Телефонов: {n}", n=num(n))
         font = QFont(self.btn_phones.font())             # до показа стиль ещё не надет — меряем тем, что в нём записано
         font.setPixelSize(17)
         font.setBold(True)
         self.btn_phones.setText(QFontMetrics(font).elidedText(short_name(name), Qt.ElideRight, SIDE_W - RING - 8 - 12 - 24 - 12))
-        self.btn_phones.setToolTip(name + "\n" + tr("Подключить ещё или отключить"))
+        self.btn_phones.setToolTip(name + "\n" + (tr("Выбрать телефон, подключить ещё или отключить") if n > 1 else tr("Подключить ещё или отключить")))
         self.btn_phones.updateGeometry()
         self.btn_phones.setVisible(self.rc.on and n > 0)
-        self._show()
 
     def _phone_seen(self):
         if self.rc.on and not self.busy and not self.grid.count():

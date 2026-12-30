@@ -257,6 +257,7 @@ class Gallery(QWidget):
         self.colors, self.say, self.folders = colors, say, folders
         self.online, self.watching, self.phone, self.access = False, False, "", 2
         self.here, self.asked, self.images, self.count_no = {}, set(), {}, 0
+        self.saved = {}                                  # телефон, который сейчас не показан → (снимки, доступ)
         self.where_to = lambda shots: True               # спросить, куда сохранить; False — передумали
         self.can_stop, self.enough = False, lambda: None      # умеет ли телефон остановиться; «больше не ждём» — приёму
         self.loaded = False
@@ -403,12 +404,9 @@ class Gallery(QWidget):
     def set_online(self, on, phone=""):
         if on == self.online and phone == self.phone:
             return
-        if on and phone != self.phone:                    # другой телефон — другая галерея
-            self.all, self.album, self.albums = [], None, []
-            self.model.set_items([], 1)
-            self.here, self.asked, self.images, self.loaded = {}, set(), {}, False
-            self.pics.forget(list(self.pics.data))
-        self.online, self.phone = on, phone if on else self.phone
+        if on and phone != self.phone:
+            self.choose(phone)
+        self.online = on
         if not on:
             self._drop(tr("Связь с телефоном пропала."))
             self.films.stop()
@@ -416,6 +414,31 @@ class Gallery(QWidget):
             self.asked.clear()
             self.pics.reset()
         self._sync()
+
+    def choose(self, phone):
+        """Показать другой телефон. Номера снимков у телефонов свои и совпадают — от прежнего не остаётся ни картинок, ни просьб.
+        Список прежнего помним: вернулись, а он не на связи — снимки видны."""
+        if phone == self.phone:
+            return
+        self.cancel()                                    # «посмотреть» и перемены прежнему больше не нужны
+        self.watch(False)
+        self.set_online(False)
+        self.view.leave()
+        if self.phone:
+            self.saved[self.phone] = self.all, self.access
+        self.phone = phone
+        self.all, self.access = self.saved.pop(phone, ([], 2))
+        self.loaded, self.album, self.albums = bool(self.all), None, []
+        self.model.set_items([], 1)
+        self.here, self.images = {}, {}
+        self.pics.forget(list(self.pics.data))
+        self.loans.have.clear()
+        if self.all:
+            self.counter.start()
+        self._refresh(top=True)
+
+    def forget_phone(self, phone):
+        self.saved.pop(phone, None)
 
     def watch(self, on):
         """Смотрят на галерею или нет: телефон досылает перемены, только пока смотрят."""
@@ -425,7 +448,9 @@ class Gallery(QWidget):
     def on_gallery(self, phone, data):                   # из потока сервера
         self.bridge.listed.emit((phone, data))
 
-    def on_thumbs(self, _phone, side, got):              # из потока сервера
+    def on_thumbs(self, phone, side, got):               # из потока сервера
+        if phone != self.phone:                          # опоздавшие картинки прежнего телефона
+            return
         if side == gallerycore.SMALL:
             self.pics.put(got)
         self.bridge.pics.emit(side, got)

@@ -126,14 +126,15 @@ quiet, answer, trashed = [False], ["done"], []
 class FakePhone:
     """Отвечает, как Shelf.java."""
 
-    def __init__(self):
+    def __init__(self, me=ME, key=KEY, own=None):
+        self.me, self.key, self.lib = me, key, lib if own is None else own
         self.said, self.asked, self.mute, self.turn, self.listed = [], [], False, threading.Lock(), 0
         self.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         self.ctx.check_hostname, self.ctx.verify_mode = False, ssl.CERT_NONE
         raw = socket.create_connection(("127.0.0.1", w.phone.rc.port), 10)
         raw.settimeout(None)
         self.sock = self.ctx.wrap_socket(raw)
-        self.sock.sendall(f"GET /app/live HTTP/1.1\r\nX-Duplio: {ME}.{KEY}\r\n\r\n".encode())
+        self.sock.sendall(f"GET /app/live HTTP/1.1\r\nX-Duplio: {me}.{key}\r\n\r\n".encode())
         self.f = self.sock.makefile("rb")
         while self.f.readline().strip():
             pass
@@ -158,7 +159,7 @@ class FakePhone:
 
     def send(self, method, path, body, **head):
         c = http.client.HTTPSConnection("127.0.0.1", w.phone.rc.port, timeout=20, context=self.ctx)
-        c.request(method, path, body, {"X-Duplio": f"{ME}.{KEY}"} | {k.replace("_", "-"): str(v) for k, v in head.items()})
+        c.request(method, path, body, {"X-Duplio": f"{self.me}.{self.key}"} | {k.replace("_", "-"): str(v) for k, v in head.items()})
         code = c.getresponse().status
         c.close()
         return code
@@ -166,14 +167,14 @@ class FakePhone:
     def do(self, m):
         if m["do"] == "list":
             with self.turn:                               # как настоящий телефон: списки — по одному, по очереди
-                self.send("POST", "/app/gallery", json.dumps({"access": 2, "all": [v[0] for v in list(lib.values())]}))
+                self.send("POST", "/app/gallery", json.dumps({"access": 2, "all": [v[0] for v in list(self.lib.values())]}))
                 self.listed += 1
         elif m["do"] == "read":
             i = m["ids"][0]
             self.send("PUT", "/app/lend", lib[i][1], X_Job=m["job"], X_Id=i)
         elif m["do"] == "thumbs":
             self.asked += m["ids"]
-            body = b"".join(struct.pack(">QI", i, len(j)) + j for i in m["ids"] for j in [jpeg(i, m["side"]) if i != 2999 else b""])
+            body = b"".join(struct.pack(">QI", i, len(j)) + j for i in m["ids"] for j in [jpeg(i if self.me == ME else i + 7, m["side"]) if i != 2999 else b""])
             self.send("POST", "/app/thumbs", body, X_Side=m["side"])
         elif m["do"] == "trash":
             self.say(trash="now" if quiet[0] else "asked")
@@ -211,8 +212,8 @@ class FakePhone:
                 time.sleep(slow_[0])
                 if mine != gets_[0]:
                     return
-                r, data = lib[i]
-                self.send("PUT", "/app", data, X_Name=r[5], X_Batch=f"g{id(m)}", X_Total=len(m["ids"]), X_Mtime=r[4], X_Bytes=sum(len(lib[x][1]) for x in m["ids"]))
+                r, data = self.lib[i]
+                self.send("PUT", "/app", data, X_Name=r[5], X_Batch=f"g{id(m)}", X_Total=len(m["ids"]), X_Mtime=r[4], X_Bytes=sum(len(self.lib[x][1]) for x in m["ids"]))
 
     def close(self):
         self.sock.shutdown(socket.SHUT_RDWR)
@@ -955,6 +956,49 @@ pump(0.2)
 check(not problems(), f"и в альбоме {problems()}")
 shot("gallery_9_min_album.png")
 place("all")
+
+# два телефона: номера снимков у них совпадают, а снимки разные
+HER, HER_KEY = "aabbccddeeff0011", "cd" * 32
+hers = {i: [[i, 0, NOW - i * 60_000, 4000 + i, NOW // 1000 * 1000, f"her{i}.jpg", 0, "Camera"], rnd.randbytes(4000 + i)] for i in range(2981, 3000)}
+d.rc.phones.append({"id": HER, "name": "Телефон мамы", "secret": HER_KEY, "added": 0})
+d._paired()
+mine_ = len(g.all)
+check([a.text() for a in d.phones_menu().actions()][:2] == ["S24 Ultra", "Телефон мамы · не на связи"] and d.btn_phones.text() == "S24 Ultra", "телефонов два — в меню оба, слева имя того, чьи снимки")
+ph2 = FakePhone(HER, HER_KEY, hers)
+check(wait(lambda: d.phones_menu().actions()[1].text() == "Телефон мамы") and g.phone == ME and len(g.all) == mine_, "второй появился — галерея сама не перескочила")
+one_id = 2990
+wait(lambda: g.pics.get(one_id) or not g.pics.want([one_id]))
+d.phones_menu().actions()[1].trigger()
+check(wait(lambda: len(g.all) == len(hers)) and g.phone == HER and g.online and d.btn_phones.text() == "Телефон мамы", f"выбрал второй — его снимки и имя: {len(g.all)}")
+check(d.phones_menu().actions()[1].isChecked() and settings.load()["phone_gallery"] == HER and places()[0] == f"Все снимки {len(hers)}", "отмечен в меню и запомнен, альбомы — его")
+check(wait(lambda: g.pics.get(one_id)) and g.pics.get(one_id) == jpeg(one_id + 7, 320), "картинка с тем же номером — со второго телефона")
+g.on_thumbs(ME, 320, {one_id: jpeg(one_id, 320)})
+check(g.pics.get(one_id) == jpeg(one_id + 7, 320), "опоздавшая картинка первого в чужую галерею не попала")
+g.trashing = 1
+d.rc.live.on_trash(ME, "done")
+pump(0.1)
+check(g.trashing == 1, "и ответ первого про корзину — тоже")
+g.trashing = 0
+s2_ = g.all[0]
+g.take([s2_])
+check(wait(lambda: s2_.id in g.here) and open(g.here[s2_.id], "rb").read() == hers[s2_.id][1], "«Забрать» — файл со второго, байт в байт")
+shot("gallery_18_two.png")
+ph2.close()
+check(wait(lambda: not g.online) and g.phone == HER and len(g.all) == len(hers), "второй ушёл — галерея осталась на нём, снимки видны")
+d.pick_phone(ME)
+check(wait(lambda: g.online and len(g.all) == mine_) and d.btn_phones.text() == "S24 Ultra" and s2_.id not in g.here, f"вернулся к первому: {len(g.all)} из {mine_}")
+d.pick_phone(HER)
+pump(0.2)
+check(len(g.all) == len(hers) and not g.online and "не на связи" in g.note.text(), "и к ушедшему — список помним")
+d.rc.unpair(HER)
+check(wait(lambda: g.phone == ME and g.online) and not g.saved, "отключили показанный — вернулась галерея другого, от прежнего ничего")
+for f_ in os.listdir(to):
+    if f_.startswith("her"):
+        os.remove(os.path.join(to, f_))
+d.clear_list()
+place("all")
+pump(0.5)
+wait(lambda: ph.listed == ph.said.count("list"))
 
 # «Телефон в Проводнике»: та же галерея папкой; файл читает чужая программа
 import subprocess  # noqa: E402

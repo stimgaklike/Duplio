@@ -52,6 +52,7 @@ DEFAULTS = {
     "phone_sort": False,         # раскладывать принятое: «Фото», «Видео», «Документы»…
     "phone_ask": False,          # «Забрать на ПК» каждый раз спрашивает, в какую папку
     "phone_ask_dir": "",         # какую выбрали в прошлый раз: с неё окно и начинает
+    "phone_gallery": "",         # чьи снимки показывать, если телефонов несколько
     "phone_explorer": False,     # папка «Duplio» в Проводнике
     "phone_explorer_root": "",   # где она лежит
     "phone_explorer_names": {},  # номер телефона → его папка
@@ -123,7 +124,7 @@ def sanitize(data):
     if not isinstance(mg, list) or not set(mg) <= META_GROUPS:
         data["meta_groups"] = list(DEFAULTS["meta_groups"])
     for key in ("last_folder", "compress_folder", "meta_folder", "meta_copies", "dl_folder", "convert_folder",
-                "phone_folder", "phone_ask_dir", "phone_explorer_root", "phone_token"):
+                "phone_folder", "phone_ask_dir", "phone_explorer_root", "phone_gallery", "phone_token"):
         if not isinstance(data.get(key), str):
             data[key] = ""
     dr = data.get("dup_recent")
