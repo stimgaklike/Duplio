@@ -84,6 +84,7 @@ class Folder(unittest.TestCase):
 
     def sha(self, name, i):
         self.assertEqual(other(READ, os.path.join(self.cam, name)), (hashlib.sha256(self.phone.bodies[i]).hexdigest(), 0), name)
+        self.assertTrue(self.until(lambda: self.local(name) and not self.cloud.pulls), f"{name}: теперь на диске")      # отметку Windows ставит чуть позже последних байт
 
     def test_everything_is_seen_and_nothing_is_fetched(self):
         self.assertEqual(sorted(os.listdir(self.cam)), sorted(["a.jpg", "a (2).jpg", "b.JPG", "видео 😀.mp4"]), "программа под видом снимка сюда не попала")
@@ -95,7 +96,6 @@ class Folder(unittest.TestCase):
     def test_reads_byte_for_byte(self):
         for name, i in (("a.jpg", 1), ("a (2).jpg", 5), ("видео 😀.mp4", 3), ("b.JPG", 2)):
             self.sha(name, i)
-            self.assertTrue(self.local(name))
         n = len(self.phone.asked)
         self.sha("a.jpg", 1)
         self.assertEqual(len(self.phone.asked), n, "уже здесь — второй раз не везём")
