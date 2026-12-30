@@ -52,16 +52,16 @@ class ConvertPage(CompressPage):
         return {
             "title": tr("Конвертация в другой формат"),
             "ask": tr("Что превратить в другой формат?"),
-            "about": tr("Чтобы видео открывалось везде: на телевизоре, телефоне, в чате"),
+            "about": tr("Чтобы видео и фото открывались везде: на телевизоре, телефоне, в чате"),
             "start": tr("Подготовить файлы"),
-            "idle": tr("Выбери папку с видео."),
+            "idle": tr("Выбери папку с видео или фото HEIC."),
             "empty": tr("Здесь появятся новые файлы.\n\nОригиналы не изменятся, пока ты не согласишься."),
             "preparing": tr("Готовлю… Новые файлы появятся здесь сразу, по одному."),
             "step": lambda done, total: tr("Готовлю файлы · {done} из {total}", done=done, total=total),
             "window": lambda pct: tr("{app} — конвертация, {pct}%", app=U.APP_TITLE, pct=pct),
             "nothing": lambda t: tr("Конвертировать нечего"),
             "nothing_why": tr("Ни один файл не удалось перевести — причины по кнопке «Не конвертированы»."),
-            "none_found": tr("Подходящих видео в папке нет."),
+            "none_found": tr("Подходящих файлов в папке нет."),
             "pick": tr("Какие файлы конвертировать"),
             "other_type": lambda n: tr(" Файлов другого типа: {n} — их программа пока не "
                                        "конвертирует.", n=n),
@@ -164,7 +164,7 @@ class ConvertPage(CompressPage):
 
     def _preset_picked(self, key):
         self.preset_text.setText(tr(convcore.PRESETS[key][1]) if key != GROUPS else
-                                 tr("Разложу видео по группам и предложу, что с каждой сделать."))
+                                 tr("Разложу файлы по группам и предложу, что с каждой сделать."))
         self.preset_text.setVisible(key != "custom")       # у «Своего» вместо пояснения — сами списки
         self.custom.setVisible(key == "custom")
         if key == "audio" and not self._restoring:
@@ -286,7 +286,7 @@ class ConvertPage(CompressPage):
         self._update_summary()                      # подсказка у серой «Заменить» называет эту кнопку
 
     def file_exts(self):
-        return convcore.inputs(self.target()) if self.preset() != GROUPS else set(dupcore.VIDEO_EXT) | {".qt"}
+        return convcore.inputs(self.target()) if self.preset() != GROUPS else set(convcore.GROUPED)
 
     def use_folder(self, path):
         super().use_folder(path)
@@ -328,7 +328,7 @@ class ConvertPage(CompressPage):
         self.show_work()
         self.btn_start.setEnabled(False)
         U.why(self.btn_start, tr("Подожди: смотрю, какие тут файлы."))
-        self.step_text.setText(tr("Смотрю, какие тут видео…"))
+        self.step_text.setText(tr("Смотрю, какие тут файлы…"))
         self.status.setText("")
         self.bar.setRange(0, 0)
         self.bar.show()
@@ -342,7 +342,7 @@ class ConvertPage(CompressPage):
         if total:
             self.bar.setRange(0, total)
             self.bar.setValue(done)
-            self.step_text.setText(tr("Смотрю видео: {done} из {total}", done=num(done), total=num(total)))
+            self.step_text.setText(tr("Смотрю файлы: {done} из {total}", done=num(done), total=num(total)))
 
     def _survey_done(self, res):
         self.surveying = False
@@ -354,9 +354,9 @@ class ConvertPage(CompressPage):
         self.bar.setVisible(self.busy)
         self.survey, self.survey_root = res, self._looking_root
         n = sum(len(g.files) for g in res.groups)
-        log.info("Конвертация: групп %d, видео %d, не прочитались %d", len(res.groups), n, len(res.unreadable))
+        log.info("Конвертация: групп %d, файлов %d, не прочитались %d", len(res.groups), n, len(res.unreadable))
         if not n:
-            self.step_text.setText(tr("Видео тут нет."))
+            self.step_text.setText(tr("Видео и фото HEIC тут нет."))
             self.empty.setText(self.T["none_found"])
             self.stack.setCurrentIndex(0)
         else:
@@ -373,8 +373,14 @@ class ConvertPage(CompressPage):
 
     def _groups_step(self):
         n = sum(len(g.files) for g in self.survey.groups)
-        return tr("Нашёл {n} {videos}. Выбери, что сделать с каждой группой.", n=num(n),
-                  videos=plural(n, "видео|видео|видео", "video|videos"))
+        return tr("Нашёл {n} {videos}. Выбери, что сделать с каждой группой.", n=num(n), videos=self._files_word(self.survey.groups))
+
+    @staticmethod
+    def _files_word(groups):
+        """«видео», «фото», а вперемешку — «файлов»."""
+        n, photo = sum(len(g.files) for g in groups), {g.kind == "heic" for g in groups}
+        return plural(n, "файл|файла|файлов", "file|files") if len(photo) > 1 else \
+            plural(n, "фото|фото|фото", "photo|photos") if True in photo else plural(n, "видео|видео|видео", "video|videos")
 
     def _fill_groups(self):
         while self.groups_lay.count():
@@ -394,7 +400,7 @@ class ConvertPage(CompressPage):
                              ("\n…" if len(g.files) > 30 else ""))
             top.addWidget(title)
             count = U.label(tr("{n} {videos} · {size}", n=num(len(g.files)),
-                               videos=plural(len(g.files), "видео|видео|видео", "video|videos"),
+                               videos=self._files_word([g]),
                                size=dupcore.human_size(g.size)), "muted")
             top.addWidget(count)
             top.addStretch()
@@ -442,7 +448,7 @@ class ConvertPage(CompressPage):
         for action in list(convcore.ACTIONS)[1:] + ["nothing"]:     # сначала то, что изменится
             if action in by:
                 n, size = by[action]
-                what, videos = tr(convcore.ACTIONS[action][2]), plural(n, "видео|видео|видео", "video|videos")
+                what, videos = tr(convcore.ACTIONS[action][2]), self._files_word([g for g in self.survey.groups if g.action == action])
                 lines.append(tr("• {what}: {n} {videos}", what=what, n=num(n), videos=videos) if action == "nothing"
                              else tr("• {what}: {n} {videos} ({size})", what=what, n=num(n), videos=videos,
                                      size=dupcore.human_size(size)))
@@ -529,6 +535,8 @@ class ConvertPage(CompressPage):
             how += " · " + tr("видео и звук — те же байт в байт, метаданные перенесены")
         elif job.check == "vmaf":
             how += " · " + tr("VMAF {v}: на глаз разницы нет", v=score_text(job.score, 1))
+        elif job.check == "ssim":
+            how += " · " + tr("SSIM {v}: на глаз разницы нет", v=score_text(job.score))
         if job.note:
             how += " · " + job.note
         return how
@@ -588,6 +596,10 @@ class ConvertPage(CompressPage):
             text += tr("\n\n⚠ У {n} {files} кадр уменьшен (например, 4K → 1080p): оригиналы в полном размере уйдут "
                        "в Корзину. Чтобы их сохранить, отметь «Оставить оригиналы» и подготовь заново.",
                        n=num(small), files=plural(small, "ролика|роликов|роликов", "video|videos"))
+        poorer = sum(j.poorer for j in swap)
+        if poorer:
+            text += tr("\n\n⚠ У {n} фото есть то, чего JPEG не хранит: HDR-яркость, глубина или другие снимки. Чтобы это сохранить, "
+                       "отметь «Оставить оригиналы» и подготовь заново.", n=num(poorer))
         return text
 
     def done_texts(self, done):

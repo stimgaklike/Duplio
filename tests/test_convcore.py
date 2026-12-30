@@ -536,7 +536,7 @@ class Reencode(Base):
 class Settings(Base):
     def test_presets_are_valid_targets(self):
         for key, (_name, _text, t) in V.PRESETS.items():
-            if t is not None:
+            if t is not None and not isinstance(t, V.Photo):     # у снимков выбирать нечего
                 self.assertEqual(V.Target.from_dict(t.as_dict()), t, key)
 
     def test_choice_is_fitted_to_the_container(self):

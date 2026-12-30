@@ -136,7 +136,7 @@ ALLOWED = {
     "dl_quality": {"best", "1080", "720", "480"},
     "dl_audio": {"mp3", "m4a"},
     # без импорта convcore (настройки грузятся первыми); совпадение с convcore.PRESETS сверяет тест
-    "convert_preset": {"groups", "keep", "everywhere", "small", "apple", "audio", "custom"},
+    "convert_preset": {"groups", "keep", "everywhere", "small", "apple", "audio", "jpeg", "custom"},
 }
 KINDS = {"photo", "video", "audio", "docs", "archives", "other"}
 

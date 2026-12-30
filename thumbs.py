@@ -22,15 +22,7 @@ class _ImageJob(QRunnable):
         self.path, self.box, self.done = path, box, done
 
     def run(self):
-        reader = pictures.reader(self.path)
-        if reader is None:
-            self.done(self.path, QImage())
-            return
-        reader.setAutoTransform(True)          # поворот по EXIF, как снимал телефон
-        size = reader.size()
-        if size.isValid():
-            reader.setScaledSize(size.scaled(self.box, self.box, Qt.KeepAspectRatio))  # JPEG декодируется сразу мелким
-        img = reader.read()
+        img = pictures.load(self.path, self.box)
         self.done(self.path, img)
 
 

@@ -1,8 +1,12 @@
 """Картинки из чужих файлов: Qt узнаёт формат по содержимому, а не по имени. SVG под видом «фото.jpg» умеет подтягивать другие файлы,
 в том числе с чужих компьютеров в сети, — поэтому рисунки-программы не открываем вовсе. Свои значки (glyphs, start_page) сюда не ходят."""
 
-from PySide6.QtCore import QSize
+import os
+
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QImage, QImageReader
+
+import heifcore
 
 NEVER = {"svg", "svgz", "pdf"}
 SIDE_MAX = 4096                    # картинки с телефона мельче; снимки из файлов держит предел самой Qt — 256 МБ на картинку
@@ -13,6 +17,21 @@ def reader(path):
     r = QImageReader(path)
     kind = bytes(r.format()).decode("ascii", "replace").lower()      # только узнаёт формат, ничего не рисуя
     return None if not kind or kind in NEVER else r
+
+
+def load(path, box=None):
+    """Снимок целиком или вписанный в квадрат box, уже повёрнутый; не открылся — пустая картинка. HEIC, которого Qt не знает, распаковывает FFmpeg."""
+    if os.path.splitext(path)[1].lower() in heifcore.EXT:
+        img = QImage.fromData(heifcore.preview(path), "PPM")
+        return img.scaled(box, box, Qt.KeepAspectRatio, Qt.SmoothTransformation) if box and max(img.width(), img.height()) > box else img
+    r = reader(path)
+    if r is None:
+        return QImage()
+    r.setAutoTransform(True)               # поворот по EXIF, как снимал телефон
+    full = r.size()
+    if box and full.isValid():
+        r.setScaledSize(full.scaled(box, box, Qt.KeepAspectRatio))      # JPEG декодируется сразу мелким
+    return r.read()
 
 
 def size(r):

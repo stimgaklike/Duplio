@@ -21,7 +21,7 @@ tmp_cfg = tempfile.mkdtemp(prefix="dup_cfg_")
 atexit.register(shutil.rmtree, tmp_cfg, True)          # убрать и при обрыве прогона
 settings.DIR, settings.PATH = tmp_cfg, os.path.join(tmp_cfg, "settings.json")
 
-from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl  # noqa: E402
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QSize, Qt, QUrl  # noqa: E402
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton  # noqa: E402
 
@@ -195,7 +195,7 @@ check(c.preset() == "groups" and "по группам" in c.preset_text.text() a
 check(not c.keep_box.isChecked() and "в Корзину" in c.keep_box.toolTip(), "по умолчанию оригинал заменяется")
 check(not hasattr(c, "chips") and c.mode_btns == {}, "режимов и типов «Сжатия» у «Конвертации» нет")
 check([tr_btn.text() for tr_btn in c.preset_btns.values()] ==
-      ["Подобрать для каждого", "В MP4", "Для всех устройств", "Сжать", "Для iPhone", "Звук в MP3",
+      ["Подобрать для каждого", "В MP4", "Для всех устройств", "Сжать", "Для iPhone", "Звук в MP3", "Фото в JPEG",
        "Свой"],
       "наборы")
 shot("qt_convert_start.png")
@@ -502,6 +502,55 @@ check(c.hint.isVisible() and "Выбор изменился" in c.hint.text(), "
 c.combos["quality"].setCurrentIndex(c.combos["quality"].findData("auto"))
 pump(0.1)
 check(not c.hint.isVisible(), "вернул как было — подсказка ушла")
+
+# ---------- фото HEIC: своя группа, картинки видны, рядом с видео — «файлы», замена
+import heic  # noqa: E402
+from PIL import Image  # noqa: E402
+src_ = heic.make(p(r"Отпуск\IMG_7001.HEIC"), heic.picture(), tile=256, rotate=3, gain=Image.new("RGB", (160, 96), "gray"))
+heic.make(p(r"Отпуск\IMG_7002.heic"), heic.picture())
+clip7 = iphone_mov(p(r"Отпуск\IMG_7003.MOV"))
+c.preset_btns["groups"].click()
+c.use_folder(p("Отпуск"))
+wait(lambda: not c.surveying)
+pump(0.4)
+by_ = {g.kind: g for g in c.survey.groups}
+check({k: len(g.files) for k, g in by_.items()} == {"mov": 1, "heic": 2}, "HEIC — своей группой")
+check(c.step_text.text().startswith("Нашёл 3 файла"), f"вперемешку — «файлы»: {c.step_text.text()}")
+check("• Станут JPEG: 2 фото (" in c.cmp_hint.text() and "• Станут MP4: 1 видео (" in c.cmp_hint.text(), f"«Что будет»: {c.cmp_hint.text()!r}")
+shot("qt_convert_heic_groups.png")
+check(not layout_problems(), f"раскладка групп: {layout_problems()}")
+c.start()
+wait(lambda: not c.busy)
+pump(0.8)
+one = next(j for j in c.ready if j.path == src_)
+check(sorted(os.path.basename(convcore.compcore._final(j)) for j in c.ready) == ["IMG_7001.JPG", "IMG_7002.jpg", "IMG_7003.MP4"], "готовы оба снимка и видео")
+row_ = next(c.tree.topLevelItem(k) for k in range(c.tree.topLevelItemCount()) if c.tree.topLevelItem(k).text(1) == "IMG_7001.HEIC")
+c.tree.setCurrentItem(row_)
+check(wait(lambda: c.previews.get(one.path) is not None and c.previews.get(one.out) is not None, 10), "превью готовы")
+a_, b_ = c.previews.get(one.path), c.previews.get(one.out)
+check(not a_.isNull() and a_.size() == b_.size() and a_.height() > a_.width(), f"«было» и «стало» — стоя, одного размера: {a_.size()} {b_.size()}")
+near_ = max(abs(x - y) for k in ((20, 20), (a_.width() - 20, 20), (a_.width() // 2, a_.height() // 2)) for x, y in zip(a_.pixelColor(*k).getRgb(), b_.pixelColor(*k).getRgb()))
+check(near_ < 12, f"и одних цветов (разница {near_})")
+def pic_seen():
+    img = row_.icon(1).pixmap(QSize(60, 60)).toImage()
+    return any(img.pixelColor(x, 30).alpha() > 200 for x in range(10, 50, 5))
+
+
+check(wait(pic_seen, 10), "в строке списка — картинка снимка")
+check("HDR-яркость" in c.how_text(one) and "разницы нет" in c.how_text(one), f"сказано, что проверено и что не перенеслось: {c.how_text(one)}")
+shot("qt_convert_heic.png")
+answers.clear()
+c.btn_mark_all.click()
+c.replace_marked()
+
+pump(0.8)
+check(any("⚠ У 1 фото есть то, чего JPEG не хранит" in a[1] for a in answers), f"перед заменой — предупреждение: {answers[:1]}")
+check(sorted(os.listdir(p("Отпуск"))) == ["IMG_7001.JPG", "IMG_7002.jpg", "IMG_7003.MP4"], f"в папке — новые: {os.listdir(p('Отпуск'))}")
+check({"IMG_7001.HEIC", "IMG_7002.heic", "IMG_7003.MOV"} <= set(os.listdir(trash)), "оригиналы — в Корзине")
+c.preset_btns["jpeg"].click()
+check(c.preset_text.text() == "Снимки HEIC откроются везде. На глаз такие же." and c.file_exts() == {".heic", ".heif"}, "набор «Фото в JPEG»")
+c.preset_btns["custom"].click()
+pump(0.2)
 
 # ---------- окно минимального размера (со «Своим» — карточка самая высокая)
 w.resize(w.minimumWidth(), w.minimumHeight())

@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass, field, fields
 
 import compcore
 import dupcore
+import heifcore
 import metacore
 from compcore import Skip
 from dupcore import Cancelled
@@ -108,6 +109,16 @@ class Target:
         return asdict(self)
 
 
+@dataclass
+class Photo:
+    """Вместо Target — для снимков: HEIC → JPEG (heifcore), выбирать нечего."""
+    ext = ".jpg"
+    audio_only = False
+
+    def as_dict(self):
+        return {"photo": "jpeg"}
+
+
 PRESETS = {
     # ключ: (название, пояснение, настройка)
     # Названия наборов — те же слова, что у действий групп (ACTIONS): одно действие — одно имя.
@@ -124,6 +135,7 @@ PRESETS = {
     # H.264 и HEVC перекладываются в MOV без пересжатия, остальное — в HEVC (FIT).
     "apple": ("Для iPhone", "Станут MOV, как снимает iPhone.", Target("mov", "fit", audio="aac")),
     "audio": ("Звук в MP3", "Рядом с видео появится MP3. Видео останется.", Target("mp3", audio="mp3")),
+    "jpeg": ("Фото в JPEG", "Снимки HEIC откроются везде. На глаз такие же.", Photo()),
     "custom": ("Свой", "Всё выбираешь сам.", None),
 }
 
@@ -563,6 +575,15 @@ def convert_one(job, target=None, cancel=None, gentle=False, threads=1, on_part=
             raise Skip("файл изменился")
         if st.st_file_attributes & 0x1:
             raise Skip("файл только для чтения")
+        if isinstance(t, Photo):
+            with lock:
+                new_name = compcore.target_for(job.path, t.ext, taken)
+                taken.add(os.path.normcase(new_name))
+            dst = compcore._work_name(job.path, WORK, os.path.basename(new_name))
+            heifcore.to_jpeg(job, dst, cancel, gentle, threads)
+            on_part(1.0)
+            job.out, job.new_size, job.target = dst, os.path.getsize(dst), new_name
+            return job
         info = compcore.probe(job.path)
         if LIVE_KEY in (info.get("format", {}).get("tags") or {}):
             raise Skip(compcore.LIVE)
@@ -687,7 +708,9 @@ def missing_tools():
 
 
 def inputs(t):
-    """Какие файлы берёт подготовка: видео; для «только звук» — ещё и музыка."""
+    """Какие файлы берёт подготовка: видео; для «только звук» — ещё и музыка; для «Фото в JPEG» — снимки."""
+    if isinstance(t, Photo):
+        return set(heifcore.EXT)
     return set(dupcore.VIDEO_EXT) | {".qt"} | (set(dupcore.AUDIO_EXT) if t.audio_only else set())
 
 
@@ -703,9 +726,11 @@ ACTIONS = {
     "everywhere": ("Для всех устройств", "Откроются везде. Больше Full HD — станут Full HD.", "Откроются везде"),
     "apple": ("Для iPhone", "Станут MOV, как снимает iPhone.", "Станут MOV"),
     "audio": ("Звук в MP3", "Рядом появится MP3. Видео останется.", "Звук в MP3"),
+    "jpeg": ("Фото в JPEG", "Откроются везде. На глаз такие же.", "Станут JPEG"),
 }
 ACTION_TARGETS = {"mp4": Target("mp4", "copy"), "small": PRESETS["small"][2], "everywhere": PRESETS["everywhere"][2],
-                  "apple": PRESETS["apple"][2], "audio": PRESETS["audio"][2]}
+                  "apple": PRESETS["apple"][2], "audio": PRESETS["audio"][2],
+                  "jpeg": PRESETS["jpeg"][2]}
 # Вид группы: (порядок, название, пояснение — пусто, если название и размер говорят сами, действие по умолчанию,
 # подходящие действия)
 KINDS = {
@@ -723,7 +748,10 @@ KINDS = {
             "nothing", ("nothing", "everywhere", "audio")),
     "live": (7, "Живые фото", "Половинка снимка — без неё фото не оживёт.",
              "nothing", ("nothing",)),
+    "heic": (8, "Фото HEIC", "Старые компьютеры и телефоны их не открывают.",
+             "jpeg", ("jpeg", "nothing")),
 }
+GROUPED = set(dupcore.VIDEO_EXT) | {".qt"} | heifcore.EXT       # что раскладывает survey
 OLD_CODECS = {"h264", "hevc", "av1", "vp9"}           # всё прочее (MPEG-4 Part 2, WMV, MPEG-2, MJPEG…) — старое
 OLD_EXT = {".avi", ".wmv", ".mpg", ".mpeg", ".vob", ".flv", ".3gp", ".3g2", ".mts", ".m2ts", ".ts"}
 BIG_RATE = 15_000_000       # бит/с: съёмка камеры (Galaxy 4K — 61 Мбит/с, 1080p — 17) сжимается в разы;
@@ -782,7 +810,7 @@ def survey(root, progress=None, cancel=None):
     """Посмотреть файлы и разложить по группам (только заголовки — быстро). progress(сделано, всего)."""
     progress = progress or (lambda *a: None)
     res, cloud, errors = Survey(), [], []
-    exts = set(dupcore.VIDEO_EXT) | {".qt"}
+    exts = GROUPED
     try:
         if isinstance(root, (list, tuple)):
             files, res.unsupported = compcore.gather(root, exts, cancel, errors, cloud)
@@ -795,7 +823,11 @@ def survey(root, progress=None, cancel=None):
             dupcore._check(cancel)
             progress(i, len(files))
             try:
-                kind = kind_of(compcore.probe(f.path), f.path)
+                if os.path.splitext(f.path)[1].lower() in heifcore.EXT:
+                    heifcore.read(f.path)
+                    kind = "heic"
+                else:
+                    kind = kind_of(compcore.probe(f.path), f.path)
             except Skip as e:
                 res.unreadable.append((f.path, str(e)))
                 continue
@@ -828,8 +860,7 @@ def prepare_groups(groups, beside=False, progress=None, cancel=None, load="norma
         convert_one(job, t, cancel, gentle, threads, on_part, taken, lock, near)
         job.keep = near
     paths = [f.path for g in groups if g.action in ACTION_TARGETS for f in g.files]
-    exts = set(dupcore.VIDEO_EXT) | {".qt"}
-    return compcore.run_jobs(paths, exts, one, WORK, progress, cancel, load, on_job)
+    return compcore.run_jobs(paths, GROUPED, one, WORK, progress, cancel, load, on_job)
 
 
 def prepare(root, target=None, progress=None, cancel=None, load="normal", on_job=None, beside=False):
