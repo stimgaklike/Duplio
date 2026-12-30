@@ -39,6 +39,18 @@ class Versions(unittest.TestCase):
         self.assertIsNone(updater.from_release(release("v2.0.0", assets=[{"name": "notes.txt"}]), current="1.0.0"))
 
 
+class Notes(unittest.TestCase):
+    BOTH = "## Что нового в 1.3.0\r\n\r\n- Телефон --- и ПК\r\n\r\n---\r\n\r\n**What's new in 1.3.0:** phone"
+
+    def test_only_own_language(self):
+        self.assertEqual(updater.notes_for(self.BOTH, "ru"), "## Что нового в 1.3.0\r\n\r\n- Телефон --- и ПК")
+        self.assertEqual(updater.notes_for(self.BOTH, "en"), "**What's new in 1.3.0:** phone")
+
+    def test_one_language_is_shown_to_all(self):
+        for text in ("Что нового", "What's new", ""):
+            self.assertEqual([updater.notes_for(text, x) for x in ("ru", "en")], [text, text])
+
+
 class Check(unittest.TestCase):
     def test_no_releases_yet_means_no_update(self):
         import urllib.error

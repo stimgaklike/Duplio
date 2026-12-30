@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QLabel,
                                QPlainTextEdit, QTabBar, QTreeWidget, QWidget)
 
 import app  # noqa: E402
+from PySide6.QtWidgets import QTextBrowser  # noqa: E402
 import e2e_isolate  # noqa: E402,F401  — рабочие папки всех вкладок временные
 import dlcore  # noqa: E402
 import dups_page  # noqa: E402
@@ -533,7 +534,11 @@ scan_widgets("настройки: язык и обновления")
 w.grab().save(os.path.join(shots, "en_settings.png"))
 fake = updater.Update("9.9.9", "- Faster scan", "file:///nonexistent", 1, "", "")
 w._update_found(fake)
+fake.notes = "Что нового\n\n---\n\nWhat is new"            # текст выпуска на двух языках — показать только свой
 dlg = app.UpdateDialog(w, fake)
+shown = dlg.findChild(QTextBrowser, "notes").toPlainText().strip()
+if shown != "What is new":
+    found.setdefault(shown, "что нового")
 dlg.show()
 dlg._progress(5, 10)
 dlg._downloaded("x")

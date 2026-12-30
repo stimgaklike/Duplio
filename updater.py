@@ -63,6 +63,12 @@ def from_release(data, current=VERSION):
                   page=data.get("html_url", ""))
 
 
+def notes_for(text, lang):
+    """Текст выпуска один на всех: по-русски, черта «---», по-английски. Показываем только свой язык; своего нет — всё как есть."""
+    mine = [p.strip() for p in re.split(r"(?m)^-{3,}[ \t]*\r?$", text) if p.strip() and bool(re.search("[А-Яа-яЁё]", p)) == (lang == "ru")]
+    return "\n\n".join(mine) or text
+
+
 def check(current=VERSION):
     try:
         return from_release(_get_json(API), current)

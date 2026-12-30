@@ -66,7 +66,7 @@ class UpdateDialog(U.Modal):
         self.cancel = threading.Event()
         notes = QTextBrowser(objectName="notes")
         notes.setOpenExternalLinks(True)
-        notes.setMarkdown(upd.notes or "—")
+        notes.setMarkdown(updater.notes_for(upd.notes, i18n.LANG) or "—")
         notes.setFixedSize(self.WIDTH, 260)
         self.col.addWidget(notes)
         self.bar = QProgressBar(textVisible=False, maximum=1000)
