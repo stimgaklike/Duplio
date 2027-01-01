@@ -11,6 +11,7 @@ PATHS = {
     "copies": "M9 9h11v11H9zM5 15H4V4h11v1", "squeeze": "M20 4l-6 6M14 5v5h5M4 20l6-6M10 19v-5H5",
     "swap": "M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4", "tag": "M4 4h8l8 8-8 8-8-8zM8 8h.01",
     "up": "M12 20V5M6 11l6-6 6 6", "down": "M12 4v11M7 11l5 5 5-5M5 20h14", "phone": "M7 3h10v18H7zM11 18h2",
+    "user": "M12 4a4 4 0 1 0 .01 0M4 20c.8-4 4-6 8-6s7.2 2 8 6",
     "folder": "M3 6h6l2 2h10v11H3z", "file": "M6 3h8l5 5v13H6zM14 3v5h5",
     "link": "M10 14a4 4 0 0 0 6 .5l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 6 6l1-1", "chevron": "M6 9l6 6 6-6", "go": "M9 5l7 7-7 7", "more": "M5 12h.01M12 12h.01M19 12h.01",
     "left": "M20 12H5M11 6l-6 6 6 6", "right": "M4 12h15M13 6l6 6-6 6",

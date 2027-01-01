@@ -278,6 +278,17 @@ def ask_agree(parent, title, text, check, yes):
     return bool(agree_dialog(parent, title, text, check, yes)[0].ask())
 
 
+def ask_told(parent, kind, title, parts, check, yes):
+    """Пояснение с галочкой check («Больше не показывать»): (продолжать?, стоит ли галочка)."""
+    dlg = Modal(parent, kind, title, parts)
+    box = QCheckBox(check)
+    dlg.col.addWidget(box)
+    dlg.button(tr("Отмена"), False)
+    dlg.button(yes, True, "accent", default=True)
+    ok = bool(dlg.ask())
+    return ok, box.isChecked()
+
+
 def info(parent, text, kind="info", title=None):
     dlg = Modal(parent, kind, *((title, text.split("\n\n")) if title else split_text(text)))
     dlg.button(tr("Понятно"), True, "accent", default=True)

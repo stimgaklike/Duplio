@@ -1,4 +1,4 @@
-"""Скачивает в third_party\\ программы для сжатия (jpegtran, oxipng, ffmpeg) и в phone\\ — приложение для телефона. В git их нет.
+"""Скачивает в third_party\\ программы для сжатия (jpegtran, oxipng, ffmpeg) и движок окна входа (WebView2), в phone\\ — приложение для телефона. В git их нет.
 
 Версии закреплены, у каждого файла — размер и SHA-256: чужой или подменённый файл не ляжет.
 Запуск: python tools/fetch_tools.py   (повторный запуск ничего не качает, если всё на месте)
@@ -36,6 +36,11 @@ TOOLS = [
              "ffmpeg-n8.1.3-14-g330caae0c1-win64-lgpl-shared-8.1.zip",
          size=80993040, sha256="534653068a3ac64ed5d02361e1ad59e4cb99a713f425444b470514999e437473",
          take=["bin/ffmpeg.exe", "bin/ffprobe.exe", "bin/*.dll", "LICENSE.txt"]),
+    dict(name="webview2", kind="zip",
+         url="https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4443.33/microsoft.web.webview2.1.0.4443.33.nupkg",
+         size=9863386, sha256="a570cb0767db31c525040c4f889aa32cedbd71ff92d5fc2e0e98b85f9530d44b",
+         take=["lib/net462/Microsoft.Web.WebView2.Core.dll", "lib/net462/Microsoft.Web.WebView2.WinForms.dll",
+               "runtimes/win-x64/native/WebView2Loader.dll", "LICENSE.txt", "NOTICE.txt"]),
 ]
 
 
@@ -127,6 +132,29 @@ def _take(src, pattern, dest):
         shutil.copy2(f, dest)
 
 
+def build_login():
+    """Окно входа на сайты: login\\login.cs → third_party\\webview2\\DuplioLogin.exe. Компилятор — из .NET Framework, он есть в Windows."""
+    source, dest = os.path.join(ROOT, "login", "login.cs"), os.path.join(OUT, "webview2")
+    out, stamp = os.path.join(dest, "DuplioLogin.exe"), os.path.join(dest, ".login")
+    want = _sha(source)
+    if os.path.exists(out) and os.path.exists(stamp) and open(stamp).read() == want:
+        print("окно входа: на месте")
+        return
+    csc = os.path.join(os.environ["SystemRoot"], "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")
+    if not os.path.exists(csc):
+        sys.exit("  окно входа: нет компилятора .NET Framework 4")
+    refs = [os.path.join(dest, f"Microsoft.Web.WebView2.{x}.dll") for x in ("Core", "WinForms")]
+    refs += ["System.Windows.Forms.dll", "System.Drawing.dll", "System.Web.Extensions.dll"]
+    r = subprocess.run([csc, "/nologo", "/utf8output", "/codepage:65001", "/target:winexe", "/platform:x64", "/optimize+", "/warnaserror",
+                        "/win32icon:" + os.path.join(ROOT, "icon.ico"), "/out:" + out, *("/r:" + x for x in refs), source],
+                       capture_output=True)
+    if r.returncode:
+        sys.exit("  окно входа не собралось:\n" + r.stdout.decode("utf-8", "replace"))
+    with open(stamp, "w") as f:
+        f.write(want)
+    print("окно входа: собрано")
+
+
 def main():
     for t in TOOLS:
         dest = os.path.join(OUT, t["name"])
@@ -145,6 +173,7 @@ def main():
         with open(stamp, "w") as f:
             f.write(t["sha256"])
         print(f"  готово: {', '.join(sorted(os.listdir(dest)))}")
+    build_login()
     fetch_apk()
 
 

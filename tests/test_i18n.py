@@ -54,6 +54,8 @@ def tables():
     out += [x for row in settings_page.LOAD_OPTIONS for x in row[1:]] + [n for _k, n in settings_page.THEME_OPTIONS]
     import dlcore
     import download_page
+    import sitecore
+    out += [dlcore.LOGIN_WHY, sitecore.AGAIN_WHY, sitecore.ENGINE_WHY]
     out += list(download_page.SEND.values())
     out += list(dlcore.KINDS.values()) + list(download_page.WHAT.values()) + [why for _rx, why in dlcore.REASONS]
     for table in (convcore.VIDEO_CODECS, convcore.AUDIO_CODECS, convcore.QUALITIES, convcore.SIZES,

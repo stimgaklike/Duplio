@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMainW
 import compcore
 import convcore
 import dlcore
+import sitecore
 import gallerycore
 import dupcore
 import i18n
@@ -559,6 +560,7 @@ class MainWindow(QMainWindow):
         for page in (self.compress, self.convert, self.download):
             if page.cancel:
                 page.cancel.set()
+        self.download.close_login()
         self.phone.shutdown()
         self.meta.finish_before_exit()          # замену, начатую на «Метаданных», не обрываем на середине
         compcore.clean_work()                   # сжатые копии, которые не заменили оригиналы, больше не нужны
@@ -807,6 +809,7 @@ def main():
     compcore.clean_work()                             # сжатые копии от прошлого запуска (если он упал)
     convcore.clean_work()
     dlcore.clean_work()
+    sitecore.clean()
     gallerycore.clean_work()
     win = MainWindow(cfg)
     win.server = listen(win)

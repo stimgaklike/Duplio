@@ -47,6 +47,7 @@ DEFAULTS = {
     "dl_audio": "mp3",           # mp3 / m4a
     "dl_agreed": False,          # человек прочитал, что можно скачивать, и поставил галочку
     "dl_allowed": False,         # человек разрешил скачать yt-dlp
+    "dl_login_hide": False,      # зачем вход на сайты — больше не показывать
     "dl_checked": 0,             # когда последний раз проверяли новую версию yt-dlp
     "phone_on": False,           # «С телефона»: приём включён (остаётся включённым и после перезапуска)
     "phone_folder": "",          # пусто — «С телефона» на рабочем столе
@@ -153,7 +154,7 @@ def sanitize(data):
         data["kinds"] = list(DEFAULTS["kinds"])
     if not isinstance(data.get("convert_custom"), dict):
         data["convert_custom"] = {}
-    for key in ("tray_hint_shown", "check_updates", "dl_agreed", "dl_allowed", "convert_beside", "phone_on",
+    for key in ("tray_hint_shown", "check_updates", "dl_agreed", "dl_allowed", "dl_login_hide", "convert_beside", "phone_on",
                 "phone_sort", "phone_ask", "phone_explorer", "phone_browser", "phone_days", "phone_names"):
         if not isinstance(data.get(key), bool):
             data[key] = DEFAULTS[key]

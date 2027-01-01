@@ -213,6 +213,7 @@ class Reasons(unittest.TestCase):
         why, tech = dlcore.reason(["ERROR: [youtube] x: Sign in to confirm you're not a bot. Use --cookies"])
         self.assertEqual(why, "Сайт показывает это видео только после входа — пока так не умеем.")
         self.assertTrue(tech.startswith("[youtube] x: Sign in"))
+        self.assertEqual(dlcore.reason(["ERROR: [vk] Video only available to signed-in users"])[0], why)
 
     def test_unknown(self):
         self.assertEqual(dlcore.reason(["ERROR: что-то странное"])[0], "Не получилось скачать.")

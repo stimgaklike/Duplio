@@ -15,11 +15,16 @@ import convcore
 import dlcore
 import gallerycore
 import metacore
+import sitecore
 
 REAL = {m: m.WORK for m in (compcore, convcore, metacore, dlcore, gallerycore)}
 for _mod in REAL:
     _mod.WORK = tempfile.mkdtemp(prefix=f"dup_e2e_{_mod.__name__}_")
     atexit.register(shutil.rmtree, _mod.WORK, True)
+
+
+sitecore.DATA = tempfile.mkdtemp(prefix="dup_e2e_login_")
+atexit.register(shutil.rmtree, sitecore.DATA, True)
 
 
 def start_problems(page):

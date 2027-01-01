@@ -25,6 +25,25 @@ def opt(name, default=None):
     return vals or ([default] if default is not None else [])
 
 
+# «signin…»: без входа — отказ, как у YouTube; со входом — показывает и, как настоящий, обновляет cookies в файле.
+if key.startswith("signin"):
+    jar = (opt("--cookies") or [None])[0]
+    text = open(jar, encoding="utf-8").read() if jar else ""
+    if os.environ.get("FAKE_JARS"):
+        with open(os.environ["FAKE_JARS"], "a", encoding="utf-8") as f:
+            f.write(json.dumps([url, jar, text]) + "\n")
+    good = "\tgood-login-value" in text
+    if key == "signin_leak" and jar:             # yt-dlp печатает строку файла cookies целиком, если не понял её
+        print("ERROR: Sign in to confirm your age: '" + text.split("LOGIN_INFO\t")[1].split("\n")[0] + "'")
+        sys.exit(1)
+    if not good:
+        print("ERROR: [youtube] signin: Sign in to confirm your age. Use --cookies" if "vk." not in url else
+              "ERROR: [vk] Video only available to signed-in users")
+        sys.exit(1)
+    if key == "signin_new":
+        with open(jar, "w", encoding="utf-8") as f:
+            f.write(text.replace("good-login-value", "good-login-value-2"))
+
 if "-J" in args:
     if key == "drm":
         print("ERROR: [fake] drm: This video is DRM protected")

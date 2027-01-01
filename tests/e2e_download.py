@@ -173,6 +173,8 @@ def layout_problems():
     for wd in d.findChildren(QLabel):
         if wd.isVisible() and wd.wordWrap() and wd.text() and wd.height() + 1 < wd.heightForWidth(wd.width()):
             bad.append(f"перенос «{wd.text()[:25]}» {wd.height()} из {wd.heightForWidth(wd.width())}")
+        if wd.isVisible() and not wd.wordWrap() and wd.text() and wd.width() + 1 < wd.sizeHint().width():
+            bad.append(f"обрезано «{wd.text()[:25]}» {wd.width()} из {wd.sizeHint().width()}")
     for wd in d.findChildren(QPushButton) + d.findChildren(QLineEdit):
         if not wd.isVisible():
             continue
@@ -389,6 +391,137 @@ check(rows()[-2].text(3) == "Остановлено" and rows()[-1].text(3) == "
       f"и текущее, и ждавшее — «Остановлено» ({rows()[-2].text(3)}, {rows()[-1].text(3)})")
 d.retry([rows()[-1].data(0, download_page.ITEM_ROLE)])
 check(wait(lambda: not d.busy and rows()[-1].text(3) == "Уже есть в папке", 30), "«Скачать ещё раз» — снова в работу")
+
+# вход на сайт: кнопка в строке → предупреждение → окно входа (поддельное) → скачивание само
+import json  # noqa: E402
+import sitecore  # noqa: E402
+
+FAKE_LOGIN = [sys.executable, os.path.join(os.path.dirname(__file__), "fake_login.py")]
+sitecore.PAUSE = (0.6, 0.7)
+yt, vk = sitecore.SITES["youtube"], sitecore.SITES["vk"]
+
+
+def sites_list():
+    """Открыть список настоящим щелчком: [(надпись, имя стиля кнопки)]; окно с пояснением подменено."""
+    d.sites_popup.hide()
+    d.sites_popup.shut = 0.0
+    QTest.mouseClick(d.sites_btn, Qt.LeftButton)
+    pump(0.3)
+    return [(b.text(), b.objectName()) for b in d.site_btns.values()] if d.sites_popup.isVisible() else None
+
+
+def told_dialog(action):
+    """Щёлкнуть «Вход на сайты» и в настоящем окне пояснения сделать action(окно, галочка, «Понятно»)."""
+    seen = []
+
+    def act():
+        dlg = QApplication.activeModalWidget()
+        if dlg is None:
+            return
+        seen.append(True)
+        try:
+            action(dlg, dlg.findChild(QCheckBox), next(b for b in dlg.findChildren(QPushButton) if b.objectName() == "accent"))
+        finally:
+            if dlg.isVisible():
+                dlg.reject()
+    d.sites_popup.hide()
+    d.sites_popup.shut = 0.0
+    QTimer.singleShot(300, act)
+    QTest.mouseClick(d.sites_btn, Qt.LeftButton)
+    pump(0.4)
+    return bool(seen)
+
+
+def look_told(dlg, box, yes):
+    texts = " ".join(x.text() for x in dlg.findChildren(QLabel))
+    check("по желанию" in texts and "Почти всё скачивается и без него" in texts, "окно объясняет: вход необязателен и зачем он")
+    bad = [x.text()[:25] for x in dlg.findChildren(QLabel) if x.wordWrap() and x.height() < x.heightForWidth(x.width())]
+    check(not bad and not box.isChecked() and yes.isEnabled(), f"текст виден целиком, галочка не обязательна {bad}")
+    dlg.grab().save(os.path.join(shots, "qt_dl_login_why.png"))
+
+
+check(told_dialog(look_told) and not d.sites_popup.isVisible(), "«Вход на сайты» → пояснение; отменил — список не открылся")
+check(told_dialog(lambda dlg, box, yes: yes.click()) and d.sites_popup.isVisible(), "«Понятно» — открылся список")
+check(told_dialog(lambda dlg, box, yes: (box.click(), yes.click())), "без галочки — в следующий раз пояснение снова")
+check(settings.load()["dl_login_hide"] is True and not told_dialog(lambda *a: None) and d.sites_popup.isVisible(),
+      "«Больше не показывать» — дальше сразу список")
+check(sites_list() == [("Войти", "accent"), ("Войти", "accent")], "входов ещё нет — везде «Войти»")
+cfg["dl_login_hide"] = False
+d.sites_popup.hide()
+d.links.setPlainText("https://www.youtube.com/v/signin")
+d.start()
+check(wait(lambda: not d.busy, 30), "видео под входом — ответ есть")
+r = rows()[-1]
+keys = lambda row: [b[:2] for b in d.row_look.buttons(item_of(row))]      # noqa: E731
+check(r.text(3) == "Сайт показывает это видео только после входа." and keys(r) == [("login", "Войти и повторить")],
+      f"просит войти — и сразу кнопка ({r.text(3)}, {keys(r)})")
+check(not row_problems(), f"кнопка входа на месте: {row_problems()}")
+d.tree.scrollToItem(r)
+shot("qt_dl_login_row.png")
+asked = []
+ui_util.ask_told = lambda *a, **k: asked.append(a) or (False, True)
+press(r, "login")
+check(len(asked) == 1 and d.login is None and not cfg.get("dl_login_hide"), "сначала пояснение; отказался — окна входа нет")
+ui_util.ask_told = lambda *a, **k: asked.append(a) or (True, True)
+os.environ["FAKE_LOGIN"] = "closed"
+sitecore.COMMAND = FAKE_LOGIN
+press(r, "login")
+check(wait(lambda: d.login is None, 20) and not sitecore.have(yt) and keys(r)[0][0] == "login", "окно закрыл — ничего не изменилось")
+os.environ["FAKE_LOGIN"] = "youtube"
+press(r, "login")
+check(wait(lambda: not d.busy and d.login is None and r.text(3) == "Готово", 30), f"вошёл — видео скачалось само ({r.text(3)})")
+check(len(asked) == 2 and settings.load()["dl_login_hide"] is True, "пояснение больше не показываем")
+check(sites_list() == [("Выйти", "dangerPlain"), ("Войти", "accent")], "в списке: YouTube — «Выйти», VK — «Войти»")
+pic = d.sites_popup.grab().toImage()
+
+
+def inks(widget):
+    """Сколько точек каждого цвета в части списка, где лежит widget."""
+    at, k = widget.mapTo(d.sites_popup, QPoint(0, 0)), pic.devicePixelRatio()
+    return Counter(pic.pixelColor(x, y).name() for x in range(int(at.x() * k), int((at.x() + widget.width()) * k))
+                   for y in range(int(at.y() * k), int((at.y() + widget.height()) * k)))
+
+
+marks = [m for m in d.sites_popup.findChildren(download_page.SiteMark) if m.isVisible()]
+on, off = inks(marks[0]), inks(marks[1])
+check(on[w.colors["accent"]] > 200 and on[w.colors["accent_text"]] > 10 and not off[w.colors["accent"]],
+      "вошёл — галочка в цветном кружке, не вошёл — пустой")
+out, into = d.site_btns["youtube"], d.site_btns["vk"]
+check(any(near(c, w.colors["danger"], 12) for c in inks(out)), "«Выйти» — красным")
+check(inks(into)[w.colors["accent"]] > 400, "«Войти» — цветной кнопкой")
+tight = [b.text() for b in (out, into) if b.width() - b.fontMetrics().horizontalAdvance(b.text()) < 20]
+cut = [x.text() for x in d.sites_popup.findChildren(QLabel) if x.isVisible() and x.width() + 1 < x.sizeHint().width()]
+check(out.size() == into.size(), f"кнопки списка одного размера ({out.size()}, {into.size()})")
+check(not tight and not cut, f"поля у кнопок есть, слова целиком {tight} {cut}")
+d.sites_popup.grab().save(os.path.join(shots, "qt_dl_sites.png"))
+d.sites_popup.hide()
+d.links.setPlainText("https://www.youtube.com/v/signin2")
+d.start()
+check(wait(lambda: rows()[-1].text(3).startswith("Пауза"), 20), "со входом — пауза перед следующим, и это видно")
+d.tree.scrollToItem(rows()[-1])
+shot("qt_dl_login_pause.png")
+check(wait(lambda: not d.busy, 30) and rows()[-1].text(3) == "Готово", f"второе — без вопросов ({rows()[-1].text(3)})")
+sitecore.save(yt, [dict(name=n, value="old", domain=".youtube.com", path="/") for n in yt.marks])
+d.links.setPlainText("https://www.youtube.com/v/signin3")
+d.start()
+check(wait(lambda: not d.busy, 30) and keys(rows()[-1]) == [("login", "Войти снова")], f"вход устарел — «Войти снова» ({keys(rows()[-1])})")
+check(not [n for n in os.listdir(dlcore.WORK) if n.startswith("login_")], "файлов со входом в рабочей папке не осталось")
+os.environ["FAKE_LOGIN"] = "wait"
+d.sign_in(vk)
+check(wait(lambda: d.login is not None and d.login.p is not None, 10), "окно входа VK открыто")
+n_info = len(answers)
+d.sign_in(yt)
+check(answers[n_info:] == [("info", "Окно входа уже открыто.")], "второе окно не открывается")
+d.close_login()
+check(wait(lambda: d.login is None, 10), "выход из программы закрывает и окно входа")
+check(sites_list()[0][0] == "Выйти", "список открыт")
+QTest.mouseClick(d.site_btns["youtube"], Qt.LeftButton)
+pump(0.2)
+check(not d.sites_popup.isVisible(), "нажал — список закрылся")
+check(not sitecore.have(yt) and "стёрт" in answers[-1][1], "«Выйти» стирает вход")
+for name in ("Клип signin [signin].mp4", "Клип signin2 [signin2].mp4"):
+    os.remove(os.path.join(cfg["dl_folder"], name))
+ui_util.ask_agree = lambda *a, **k: answers.append(("agree", "")) or False
 
 # «Очистить список» — уходит всё, файлы остаются
 d.clear_list()

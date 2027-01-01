@@ -32,12 +32,14 @@ print(f"Убрано лишнего: {freed / 2**20:.0f} МБ")
 
 # Программы для сжатия — копией после сборки, а не через --add-data: PyInstaller разбирает ffmpeg.exe
 # и кладёт все его DLL ещё раз в корень _internal (+160 МБ одних и тех же файлов).
-for name in ("jpegtran", "oxipng", "ffmpeg"):
+for name in ("jpegtran", "oxipng", "ffmpeg", "webview2"):
     src = os.path.join(here, "third_party", name)
     if not os.path.isdir(src):
         sys.exit(f"Нет third_party\\{name}: сначала python tools/fetch_tools.py")
     shutil.copytree(src, os.path.join(internal, "third_party", name), dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns(".sha256"))
+                    ignore=shutil.ignore_patterns(".sha256", ".login"))
+if not os.path.exists(os.path.join(internal, "third_party", "webview2", "DuplioLogin.exe")):
+    sys.exit("Нет окна входа: сначала python tools/fetch_tools.py")
 for name in ("Duplio.apk", "Duplio.apk.version"):      # без номера телефон не узнает о новой версии
     if not os.path.exists(os.path.join(internal, "phone", name)):
         sys.exit(f"Нет phone\\{name}: сначала python tools/fetch_tools.py")

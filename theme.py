@@ -108,6 +108,15 @@ QFrame#popup QCheckBox:pressed, QFrame#popup QRadioButton:pressed {{ background:
 QFrame#popup QPushButton {{ background: {c['btn_hover']}; border-color: {c['btn_hover']}; }}
 QFrame#popup QPushButton:hover {{ background: {c['border_hover']}; border-color: {c['border_hover']}; }}
 QFrame#popup QPushButton:pressed {{ background: {c['btn_pressed']}; }}
+QFrame#popup QPushButton#accent {{ background: {c['accent']}; border: 1px solid {c['accent']}; }}
+QFrame#popup QPushButton#accent:hover {{ background: {c['accent_hover']}; }}
+QFrame#popup QPushButton#accent:pressed {{ background: {c['accent_pressed']}; }}
+QFrame#popup QPushButton#dangerPlain {{ color: {c['danger']}; }}
+QFrame#popup QPushButton#dangerPlain:hover {{ background: {c['danger_bg']}; border-color: {c['danger_bg']}; color: {c['danger_text']}; }}
+QFrame#popup QPushButton#dangerPlain:pressed {{ background: {c['danger_pressed']}; }}
+QLabel#siteName {{ font-size: 15px; font-weight: 700; }}
+QLabel#siteOn {{ color: {c['keep']}; font-size: 13px; }}
+QLabel#siteOff {{ color: {c['muted']}; font-size: 13px; }}
 QPushButton#recentRow {{ background: transparent; border: none; border-top: 1px solid {c['border']}; border-radius: 0; padding: 0;
     min-height: 50px; }}
 QPushButton#recentRow:hover {{ background: {c['hover']}; }}

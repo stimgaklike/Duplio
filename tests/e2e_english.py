@@ -391,6 +391,12 @@ said.append(dl.state_text(dlcore.Item("https://x", state="work", stage="download
 dl.tree.topLevelItem(0).setSelected(True)
 for st in ("wait", "work", "done", "failed"):
     it = dlcore.Item("https://x", state=st, path=sys.executable)
+    for signed in (False, True):
+        ask = dlcore.Item("https://x", state="failed", need="vk", signed=signed)
+        said.extend(x for b in dl.row_look.buttons(ask) for x in (b[1], b[3]))
+    said.append(dl.state_text(dlcore.Item("https://x", state="work", stage="pause")))
+    dl._fill_sites()
+    said.extend(x.text() for x in dl.sites_popup.findChildren(QLabel) + dl.sites_popup.findChildren(QAbstractButton))
     said.extend(x for b in dl.row_look.buttons(it) for x in (b[1], b[3]))
     said.extend(a.text() for a in dl.row_menu(it).actions())
 said.append(dl.folder_btn.toolTip().split("\n")[0])

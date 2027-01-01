@@ -50,6 +50,10 @@ class Failed(Exception):
     """Не скачалось — с понятной причиной (русский шаблон для tr)."""
 
 
+class NeedLogin(Failed):
+    """Сайт показывает это только после входа (вход — sitecore)."""
+
+
 class Cancelled(Exception):
     pass
 
@@ -249,14 +253,19 @@ class Item:
     path: str = ""
     error: str = ""              # понятная причина (шаблон для tr)
     tech: str = ""               # что ответил yt-dlp — для журнала
+    login: bool = False          # отказ — потому что сайт просит войти
+    need: str = ""               # на какой сайт предложить войти (ключ sitecore.SITES)
+    signed: bool = False         # без входа уже отказали — сразу со входом
 
+
+LOGIN_WHY = "Сайт показывает это видео только после входа."
 
 # Что ответил сайт или yt-dlp → понятная причина. Порядок важен: сначала самое определённое.
 REASONS = [
     (re.compile(r"\bDRM\b", re.I), "Видео защищено от копирования (DRM) — такое не скачиваем."),
     (re.compile(r"JavaScript runtime|js[- ]runtime", re.I),
      "Для YouTube нужна программа Deno или Node.js — на компьютере их нет."),
-    (re.compile(r"sign in|log ?in|login required|members[- ]only|private video|confirm your age|"
+    (re.compile(r"sign in|signed[- ]in|log ?in|logged[- ]in|login required|members[- ]only|private video|confirm your age|"
                 r"cookies", re.I),
      "Сайт показывает это видео только после входа — пока так не умеем."),
     (re.compile(r"not available in your country|geo.?restrict", re.I), "Видео недоступно в твоей стране."),
@@ -270,6 +279,9 @@ REASONS = [
      "Нет связи с сайтом. Проверь интернет."),
     (re.compile(r"Requested format is not available", re.I), "Такого качества у видео нет — выбери «Лучшее»."),
 ]
+
+
+NEED_LOGIN = REASONS[2][1]
 
 
 def reason(lines):
@@ -337,10 +349,14 @@ def _run(args, on_line, cancel=None):
 BASE = ["--ignore-config", "--no-colors", "--encoding", "utf-8"]
 
 
-def probe(url, cancel=None):
-    """Что за ссылкой: [(ссылка, название, номер в плейлисте)] — одно видео или все из плейлиста."""
+def _with(jar):
+    return ["--cookies", jar] if jar else []
+
+
+def probe(url, cancel=None, jar=None):
+    """Что за ссылкой: [(ссылка, название, номер в плейлисте)] — одно видео или все из плейлиста. jar — файл входа (sitecore)."""
     lines = []
-    code = _run(BASE + ["-J", "--flat-playlist", "--", url], lines.append, cancel)
+    code = _run(BASE + _with(jar) + ["-J", "--flat-playlist", "--", url], lines.append, cancel)
     data = None
     for ln in lines:
         if ln.startswith("{"):
@@ -349,7 +365,8 @@ def probe(url, cancel=None):
             except ValueError:
                 pass
     if code != 0 or not data:
-        raise Failed(reason(lines)[0])
+        why = reason(lines)[0]
+        raise (NeedLogin if why == NEED_LOGIN else Failed)(why)
     if data.get("_type") in ("playlist", "multi_video"):
         out = []
         for i, e in enumerate(data.get("entries") or [], 1):
@@ -364,9 +381,9 @@ def probe(url, cancel=None):
     return [(data.get("webpage_url") or url, data.get("title") or "", 0)]
 
 
-def args_for(item, home):
+def args_for(item, home, jar=None):
     """Ключи yt-dlp для одного видео. home — куда ляжет готовый файл; куски по ходу — в рабочей папке."""
-    a = BASE + ["--newline", "--progress", "--progress-template", "download:" + MARK + PROGRESS,
+    a = BASE + _with(jar) + ["--newline", "--progress", "--progress-template", "download:" + MARK + PROGRESS,
                 "--print", "after_move:" + DONE + "%(filepath)s", "--no-simulate",
                 "-P", home, "-P", "temp:" + WORK, "-o", OUT_NAME, "--windows-filenames", "--no-overwrites",
                 "--continue",
@@ -417,7 +434,7 @@ def parse_progress(item, line):
     return True
 
 
-def download(item, folder, on_change=None, cancel=None):
+def download(item, folder, on_change=None, cancel=None, jar=None):
     """Скачать одно видео в folder; item заполняется по ходу (on_change(item) — после каждого шага).
 
     Сайт отказал (403/410) — так и говорим: второй раз, под видом браузера, не просим.
@@ -432,7 +449,7 @@ def download(item, folder, on_change=None, cancel=None):
     home = tempfile.mkdtemp(prefix="audio_", dir=WORK) if item.kind == "audio" else folder
     try:
         lines, seen = [], {"downloading": False}
-        item.state, item.error, item.path, item.stage = "work", "", "", "download"
+        item.state, item.error, item.path, item.stage, item.login, item.tech = "work", "", "", "download", False, ""
         on_change(item)
 
         def line(ln):
@@ -444,7 +461,7 @@ def download(item, folder, on_change=None, cancel=None):
             elif ln.strip():
                 lines.append(ln)
         try:
-            code = _run(args_for(item, home), line, cancel)
+            code = _run(args_for(item, home, jar), line, cancel)
         except Cancelled:
             item.state, item.stage = "stopped", ""
             on_change(item)
@@ -460,6 +477,7 @@ def download(item, folder, on_change=None, cancel=None):
             on_change(item)
             return item
         item.error, item.tech = reason(lines)
+        item.login = item.error == NEED_LOGIN
         item.state, item.stage = "failed", ""
         on_change(item)
         return item

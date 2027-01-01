@@ -9,13 +9,14 @@ import threading
 import time
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QMenu, QPlainTextEdit,
                                QProgressBar, QPushButton, QStyle, QStyledItemDelegate, QToolTip,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import dlcore
 import dupcore
+import sitecore
 import ui_util as U
 from glyphs import GlyphButton, pixmap
 from start_page import LOW, Art
@@ -42,6 +43,27 @@ class GlyphLabel(QWidget):
 
     def paintEvent(self, _e):
         QPainter(self).drawPixmap(0, 7, pixmap(self.glyph, self.colors["muted"], 22, self.devicePixelRatioF(), 1.9))
+
+
+class SiteMark(QWidget):
+    """Вошёл — галочка в цветном кружке, нет — пустой кружок."""
+
+    def __init__(self, colors, on):
+        super().__init__()
+        self.colors, self.on = colors, on
+        self.setFixedSize(26, 26)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        if self.on:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(self.colors["accent"]))
+            p.drawEllipse(self.rect())
+            p.drawPixmap(4, 4, pixmap("check", self.colors["accent_text"], 18, self.devicePixelRatioF(), 2.6))
+        else:
+            p.setPen(QPen(QColor(self.colors["border_hover"]), 1.5))
+            p.drawEllipse(QRectF(self.rect()).adjusted(1, 1, -1, -1))
 
 
 class LinksEdit(QPlainTextEdit):
@@ -117,6 +139,10 @@ class DlRow(QStyledItemDelegate):
         if item.state in ("done", "had"):
             return [("show", tr("Показать"), "", tr("Показать в папке")),
                     ("more", "", "more", tr("Сжать, конвертировать, убрать метаданные"))]
+        if item.state == "failed" and item.need in sitecore.SITES:
+            if item.signed:
+                return [("login", tr("Войти снова"), "", tr("Войти ещё раз или другим аккаунтом и повторить"))]
+            return [("login", tr("Войти и повторить"), "", tr("Откроется окно сайта; войдёшь — скачивание продолжится само"))]
         return [("again", tr("Ещё раз"), "", tr("Скачать ещё раз"))]
 
     def places(self, rect, item):
@@ -206,6 +232,7 @@ class DlBridge(QObject):
     expanded = Signal(object, object)     # ссылка на плейлист → видео из него
     step = Signal(str)                    # что сейчас с самим yt-dlp
     done = Signal()
+    signed = Signal(object, str)          # sitecore.Window, чем кончилось
 
 
 class DownloadPage(QWidget):
@@ -229,6 +256,8 @@ class DownloadPage(QWidget):
         self.bridge.expanded.connect(self._expanded)
         self.bridge.step.connect(self._step)
         self.bridge.done.connect(self._finished)
+        self.bridge.signed.connect(self._signed)
+        self.login = None                 # открытое окно входа (sitecore.Window)
         self.ticker = QTimer(self, interval=TICK_MS)
         self.ticker.timeout.connect(self._tick)
         self._build()
@@ -284,6 +313,11 @@ class DownloadPage(QWidget):
         self.folder_btn = GlyphButton(self.colors, "folder", " ")
         self.folder_btn.clicked.connect(self._folder_menu)
         opts.addWidget(self.folder_btn)
+        self.sites_btn = GlyphButton(self.colors, "user", tr("Вход на сайты"))
+        self.sites_btn.setToolTip(tr("Для видео, которые сайт показывает только после входа"))
+        self.sites_popup, self.site_btns = U.Popup(self, self.colors), {}
+        self.sites_btn.clicked.connect(self._sites_open)
+        opts.addWidget(self.sites_btn)
         opts.addStretch(1)
         self.rights = U.label(tr("Скачивай только то, на что у тебя есть право."), "muted")
         opts.addWidget(self.rights)
@@ -353,7 +387,6 @@ class DownloadPage(QWidget):
         self.root.setAlignment(self.box, Qt.AlignHCenter if start else Qt.Alignment())
         for w in (self.about, self.opts_left, self.rights_low):
             w.setVisible(start)
-        self.rights.setVisible(not start)
         self.root.setStretch(0, 2 if start else 0)
         self.root.setStretch(self.root.count() - 1, 3 if start else 0)
         self._fit()
@@ -365,6 +398,9 @@ class DownloadPage(QWidget):
         else:
             self.box.setMinimumWidth(0)
             self.box.setMaximumWidth(16777215)
+        # Рядом с кнопками строке о правах нужно место целиком: в узком окне она обрезалась на полуслове.
+        need = sum(w.sizeHint().width() + 8 for w in (self.what_btn, self.folder_btn, self.sites_btn, self.rights))
+        self.rights.setVisible(not self.at_start and need <= self.width() - 56)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -390,6 +426,7 @@ class DownloadPage(QWidget):
 
     def _show_folder(self):
         U.show_folder(self.folder_btn, self.folder_path(), tr("Куда класть скачанное"))
+        self._fit()                                      # имя папки длиннее — соседям меньше места
 
     def _folder_menu(self):
         menu = QMenu(self)
@@ -418,6 +455,113 @@ class DownloadPage(QWidget):
             return
         old = self.links.toPlainText().strip()
         self.links.setPlainText((old + "\n" if old else "") + "\n".join(dlcore.links(text)))
+
+    # ---------- вход на сайты
+
+    def _sites_open(self):
+        """Кнопка «Вход на сайты»: сначала — зачем это (пока не попросят не показывать), потом список."""
+        if self.sites_popup.isVisible() or self._login_told():
+            self._fill_sites()
+            self.sites_popup.toggle_at(self.sites_btn)
+
+    def _fill_sites(self):
+        lay = self.sites_popup.lay
+        while lay.count():
+            w = lay.takeAt(0).widget()
+            if w is not None:
+                w.hide()
+                w.deleteLater()
+        self.site_btns = {}
+        for site in sitecore.SITES.values():
+            signed = sitecore.have(site)
+            row = QWidget()
+            box = QHBoxLayout(row)
+            box.setContentsMargins(10, 8, 8, 8)
+            box.setSpacing(12)
+            box.addWidget(SiteMark(self.colors, signed))
+            words = QVBoxLayout()
+            words.setSpacing(1)
+            words.addWidget(U.label(site.name, "siteName"))
+            words.addWidget(U.label(tr("Вход выполнен") if signed else tr("Вход не выполнен"), "siteOn" if signed else "siteOff"))
+            box.addLayout(words, 1)
+            b = QPushButton(tr("Выйти") if signed else tr("Войти"), objectName="dangerPlain" if signed else "accent")
+            b.setMinimumWidth(88)                        # «Войти» и «Выйти» — одной ширины
+            b.clicked.connect(lambda _c=False, s=site, on=signed: self._site_clicked(s, on))
+            box.addSpacing(24)
+            box.addWidget(b)
+            self.site_btns[site.key] = b
+            lay.addWidget(row)
+
+    def _site_clicked(self, site, signed):
+        self.sites_popup.hide()
+        if signed:
+            self.sign_out(site)
+        else:
+            self.sign_in(site, told=True)                # зачем это — только что показали
+
+    def _login_told(self):
+        """Зачем вход и чем он грозит. «Больше не показывать» — запоминаем. False — передумал."""
+        if self.cfg.get("dl_login_hide"):
+            return True
+        ok, hide = U.ask_told(self, "user", tr("Вход на сайты — по желанию"), [
+            tr("Почти всё скачивается и без него. Вход нужен только для видео, которые YouTube и VK без него не показывают: "
+               "18+, закрытых, для участников группы."),
+            tr("Пароль Duplio не видит. Вход хранится только на этом компьютере, зашифрованным. «Выйти» его стирает."),
+            "⚠ " + tr("Сайт может ограничить аккаунт за скачивание. Лучше войти не основным.")],
+            check=tr("Больше не показывать"), yes=tr("Понятно"))
+        if ok and hide:
+            self._save("dl_login_hide", True)
+        return ok
+
+    def sign_in(self, site, told=False):
+        """Открыть окно входа; войдут — всё, что ждало этого сайта, пойдёт ещё раз."""
+        if self.login is not None:
+            U.info(self, tr("Окно входа уже открыто."))
+            return
+        if not told and not self._login_told():
+            return
+        self.login = sitecore.Window(site, tr("Вход: {site} — Duplio", site=site.name),
+                                     tr("Войди как обычно — окно закроется само. Перед паролем проверь адрес сайта сверху."), self.colors)
+        threading.Thread(target=self._login_worker, args=(self.login,), daemon=True).start()
+
+    def _login_worker(self, window):
+        try:
+            state = window.run()
+        except Exception:                            # иначе «Окно входа уже открыто» осталось бы навсегда
+            log.exception("Вход упал")
+            state = "fail"
+        self.bridge.signed.emit(window, state)
+
+    def _signed(self, window, state):
+        self.login = None
+        if window.shut:
+            return
+        if state == "ok":
+            with self.lock:
+                items = [i for i in self.queue if i.state == "failed" and i.need == window.site.key]
+            for i in items:
+                i.signed = True                      # без входа уже отказали — второй раз не спрашиваем
+            self.retry(items)
+            if not items:
+                U.info(self, tr("Вход в {site} выполнен. Видео, которым он нужен, скачаются с ним.", site=window.site.name))
+        elif state == "engine":
+            U.warn(self, tr(sitecore.ENGINE_WHY))
+        elif state == "fail":
+            U.warn(self, tr("Войти не получилось. Попробуй ещё раз."))
+
+    def sign_out(self, site):
+        try:
+            sitecore.forget(site)
+        except OSError as e:
+            U.warn(self, tr("Не получилось: {err}", err=e.strerror or e))
+            return
+        log.info("Вход %s стёрт", site.key)
+        U.info(self, tr("Вход в {site} стёрт с этого компьютера. На самом сайте сеанс может остаться — закрыть его можно в "
+                        "настройках аккаунта.", site=site.name))
+
+    def close_login(self):
+        if self.login is not None:
+            self.login.close()
 
     # ---------- очередь
 
@@ -508,7 +652,7 @@ class DownloadPage(QWidget):
                     if not item.looked:
                         self._look(item, either)
                         continue
-                    dlcore.download(item, folder, self._emit, either)
+                    sitecore.download(item, folder, self._emit, either)
                 except dlcore.Cancelled:
                     if cancel.is_set():
                         raise
@@ -565,9 +709,9 @@ class DownloadPage(QWidget):
     def _look(self, item, cancel):
         self.bridge.changed.emit(item)
         try:
-            found = dlcore.probe(item.url, cancel)
+            found = sitecore.probe(item, self._emit, cancel)
         except dlcore.Failed as e:
-            item.state, item.error = "failed", str(e)
+            item.state, item.stage, item.error = "failed", "", str(e)
             log.info("Скачать: ссылка %s — %s", item.url, e)
             self.bridge.changed.emit(item)
             return
@@ -649,6 +793,8 @@ class DownloadPage(QWidget):
     def state_text(item):
         if item.state == "wait":
             return tr("В очереди")
+        if item.stage == "pause" and item.state in ("look", "work"):
+            return tr("Пауза, чтобы сайт не ограничил аккаунт…")
         if item.state == "look":
             return tr("Смотрю, что по ссылке…")
         if item.state == "work":
@@ -806,13 +952,15 @@ class DownloadPage(QWidget):
         return False
 
     def act(self, key, item, at=None):
-        """Кнопка строки: drop / show / more / again."""
+        """Кнопка строки: drop / show / more / again / login."""
         if key == "drop":
             self.drop(item)
         elif key == "show":
             U.reveal(item.path)
         elif key == "again":
             self.retry([item])
+        elif key == "login":
+            self.sign_in(sitecore.SITES[item.need])
         else:
             self.row_menu(item).exec(at)
 
@@ -877,7 +1025,7 @@ class DownloadPage(QWidget):
         again = [i for i in items if i.state in ("failed", "stopped")]
         for i in again:
             self.dropped.discard(id(i))
-            i.state, i.error, i.tech, i.percent, i.speed, i.eta = "wait", "", "", 0.0, 0.0, -1
+            i.state, i.stage, i.error, i.tech, i.percent, i.speed, i.eta = "wait", "", "", "", 0.0, 0.0, -1
             self._changed(i)
         if again and not self.busy:
             self._run(self.folder_path())
