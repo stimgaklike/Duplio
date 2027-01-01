@@ -209,6 +209,77 @@ class LiveLink(Base):
         ear.settimeout(3)
         self.assertTrue(ear.recvfrom(256)[0].startswith(b"duplio!3 "))
 
+    def test_phone_checks_if_we_are_here(self):
+        """Телефон засомневался (pong 0) — спрашиваем сразу, хотя по часам ещё рано; прежний вопрос при этом не теряется."""
+        livecore.PING_EVERY = livecore.PING_ASLEEP = 60
+        p = Phone(self.rc.port)
+        self.addCleanup(p.close)
+        self.assertEqual(p.ping(), 1)
+        p.sock.sendall(b'{"pong":0,"screen":1}\n{"pong":1,"screen":1}\n')       # и тут же ответ на прежний
+        began = time.monotonic()
+        self.assertEqual(p.ping(), 2)
+        self.assertLess(time.monotonic() - began, 3)
+        self.assertTrue(self.rc.live.about(ME)["on"])
+
+    def test_charging_phone_is_asked_often(self):
+        livecore.PING_ASLEEP = 60
+        p = Phone(self.rc.port)
+        self.addCleanup(p.close)
+        p.say(pong=p.ping(), screen=0, charge=1)
+        self.assertEqual(p.ping(), 2, "на зарядке батарею беречь незачем")
+
+    def waiting(self, at="127.0.0.1"):
+        """Телефон, который держал связь и ждёт зова; связь только что была."""
+        ear = self.ear(at)
+        phonecore.CALLS, phonecore.CALL_EVERY = (0,), 600
+        port = self.rc.port
+        self.rc.stop()
+        self.rc.start("127.0.0.1", port)
+        p = Phone(self.rc.port)
+        p.say(about={"port": ear.getsockname()[1]})
+        self.assertTrue(self.until(lambda: self.rc.phones[0].get("at")))
+        ear.settimeout(1.2)
+        with self.assertRaises(TimeoutError, msg="связь есть — не зовём"):
+            ear.recvfrom(256)
+        ear.settimeout(3)
+        return ear, p
+
+    def test_calls_at_once_when_the_link_is_lost(self):
+        """Связь пропала, а приём включён: зовём сразу, не дожидаясь CALL_EVERY."""
+        ear, p = self.waiting()
+        p.close()
+        self.assertTrue(ear.recvfrom(256)[0].startswith(b"duplio!3 "))
+
+    def test_open_app_without_link_is_called(self):
+        """Приложение открыли, оно нас видит, а связи нет: прежнюю оно считает живой — зовём сразу, но не чаще NUDGE."""
+        ear, p = self.waiting()
+        self.assertEqual(self.ask("GET", "/app/info")[0], 200)
+        ear.settimeout(1)
+        with self.assertRaises(TimeoutError, msg="связь есть — звать незачем"):
+            ear.recvfrom(256)
+        p.close()
+        ear.settimeout(3)
+        ear.recvfrom(256)                                # зов из-за обрыва
+        for _ in range(3):
+            self.assertEqual(self.ask("GET", "/app/info")[0], 200)
+        self.assertTrue(ear.recvfrom(256)[0].startswith(b"duplio!3 "))
+        ear.settimeout(1)
+        with self.assertRaises(TimeoutError, msg="три просьбы подряд — один зов"):
+            ear.recvfrom(256)
+
+    def test_deaf_receiver_is_noticed(self):
+        """Сеть моргнула, и приём остался на мёртвом адресе: окно увидит deaf и включит его заново."""
+        old = phonecore.SELF_CHECK
+        self.addCleanup(setattr, phonecore, "SELF_CHECK", old)
+        phonecore.SELF_CHECK = 0.3
+        port = self.rc.port
+        self.rc.stop()
+        self.rc.start("127.0.0.1", port)
+        time.sleep(1.5)
+        self.assertFalse(self.rc.deaf)
+        self.rc._server.socket.close()
+        self.assertTrue(self.until(lambda: self.rc.deaf, 12))
+
     def test_unpaired_phone_is_cut_off(self):
         p = Phone(self.rc.port)
         self.addCleanup(p.close)

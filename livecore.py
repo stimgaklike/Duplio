@@ -2,8 +2,9 @@
 
 Телефон открывает одно соединение (TLS, GET /app/live) и не закрывает его; дальше обе стороны шлют строки JSON.
 Спрашивает компьютер, а телефон отвечает: пришедший пакет сам будит телефон, поэтому тому не нужно держать процессор
-включённым. Экран погашен — спрашиваем реже (PING_ASLEEP). Телефон компьютер не ищет: компьютер включился — зовёт сам
-(Receiver._call, порт телефона — из его первых слов). Что было — в live.csv рядом с журналом: время, событие, подробности.
+включённым. Экран погашен — спрашиваем реже (PING_ASLEEP), на зарядке — как обычно. Компьютер включился — зовёт телефон сам
+(Receiver._call, порт телефона — из его первых слов); при VPN на телефоне зов не доходит — тогда он возвращается сам, по своему
+сторожевому будильнику. «pong 0» от телефона — проверка, жива ли связь. Что было — в live.csv рядом с журналом: время, событие, подробности.
 Имён снимков там нет.
 """
 
@@ -131,15 +132,16 @@ class Live:
 
     def _talk(self, conn, phone, on, bell):
         buf, n, asked, owed, pause = b"", 0, None, None, PING_EVERY      # owed — с какого времени нет ответа
+        doubt = False                                    # телефон сомневается, что мы на месте
         conn.settimeout(1)
         while on():
             now = time.monotonic()
             if owed is not None and now - owed > DEAD:
                 return "молчит"
-            if asked is None or now - asked >= (pause if owed is None else PING_EVERY):
+            if asked is None or doubt or now - asked >= (pause if owed is None else PING_EVERY):
                 if owed is not None:
                     self.write("нет ответа", str(n))
-                n, asked, owed = n + 1, now, now if owed is None else owed
+                n, asked, owed, doubt = n + 1, now, now if owed is None else owed, False
                 conn.settimeout(10)
                 conn.sendall(b'{"ping":%d}\n' % n)
                 conn.settimeout(1)
@@ -170,9 +172,11 @@ class Live:
                 if msg.get("bye"):
                     self.on_port(phone, 0)
                     return "выключили на телефоне"
-                if "pong" in msg:
+                if msg.get("pong") == 0:                  # телефон проверяет, жива ли связь (с v6): спросить его сейчас же
+                    doubt = True
+                elif "pong" in msg:
                     owed = owed if msg["pong"] != n else None
-                    pause = PING_EVERY if msg.get("screen") else max(PING_EVERY, PING_ASLEEP)
+                    pause = PING_EVERY if msg.get("screen") or msg.get("charge") == 1 else max(PING_EVERY, PING_ASLEEP)
                     self.write("ответ", ";".join([f"{(time.monotonic() - asked) * 1000:.0f} мс"] + [
                         f"{k}={clean(msg.get(k, ''))}" for k in ("bat", "charge", "screen", "doze")]))
                 elif "trash" in msg:

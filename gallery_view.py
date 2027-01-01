@@ -7,7 +7,7 @@ import os
 import threading
 import time
 
-from PySide6.QtCore import QAbstractListModel, QItemSelection, QItemSelectionModel, QModelIndex, QMimeData, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QAbstractListModel, QFileSystemWatcher, QItemSelection, QItemSelectionModel, QModelIndex, QMimeData, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (QColor, QFont, QGuiApplication, QImage, QKeySequence, QPainter, QPainterPath, QShortcut, QStandardItem,
                            QStandardItemModel)
 from PySide6.QtWidgets import (QHBoxLayout, QListView, QMenu, QProgressBar, QPushButton, QSizePolicy, QStackedWidget, QStyle,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QListView, QMenu, QProgressBar, QPus
 
 import dupcore
 import gallerycore
+import phonecore
 import pictures
 import streamcore
 import ui_util as U
@@ -275,6 +276,8 @@ class Gallery(QWidget):
         self.lost.timeout.connect(self._ask)
         self.counter = QTimer(self, singleShot=True, interval=600)
         self.counter.timeout.connect(self._count_homes)
+        self.eye, self.seen = QFileSystemWatcher(self), False      # папки приёма: файл удалили или положили руками — отметка «На ПК» следом
+        self.eye.directoryChanged.connect(lambda _p: self.files_came())
         self.hush = QTimer(self, singleShot=True, interval=6000)     # итог удаления — на несколько секунд
         self.hush.timeout.connect(lambda: self._say(""))
         self.loans, self.can_lend = gallerycore.Loans(), False
@@ -438,7 +441,12 @@ class Gallery(QWidget):
         self.saved.pop(phone, None)
 
     def watch(self, on):
-        """Смотрят на галерею или нет: телефон досылает перемены, только пока смотрят."""
+        """Смотрят на галерею или нет: телефон досылает перемены, только пока смотрят. Тогда же следим и за папками на диске."""
+        if on != self.seen:
+            self.seen = on
+            self._keep_eye()
+            if on and self.all:
+                self.files_came()                        # пока не смотрели, файлы могли удалить
         if on != self.watching and self.online and self.say({"do": "list" if on else "rest"}):
             self.watching = on
 
@@ -520,8 +528,19 @@ class Gallery(QWidget):
         if not self.counter.isActive():                  # не с начала: файлы идут подряд, и счёт ждал бы последнего
             self.counter.start()
 
+    def _keep_eye(self):
+        """Следить за папками приёма, только пока смотрят: открытая слежка мешала бы переименовать папку."""
+        want = {d for f in self.folders() for d in [f] + [os.path.join(f, k) for k in phonecore.KIND_FOLDERS] if os.path.isdir(d)} if self.seen else set()
+        now = {os.path.normpath(p) for p in self.eye.directories()}
+        want = {os.path.normpath(p) for p in want}
+        if now - want:
+            self.eye.removePaths(sorted(now - want))
+        if want - now:
+            self.eye.addPaths(sorted(want - now))
+
     def _count_homes(self):
         """Диск читаем в своём потоке: папка бывает большой."""
+        self._keep_eye()
         self.count_no += 1
         n, items, folders = self.count_no, list(self.all), list(self.folders())
 

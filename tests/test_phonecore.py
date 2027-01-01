@@ -221,7 +221,7 @@ class Receive(Base):
         self.rc.folders = lambda: [self.to, other]
         info = json.loads(self.ask("GET", f"/app/info")[1])
         new = {k: info.pop(k) for k in ("v", "pc", "name", "out", "sort")}
-        self.assertEqual(new, {"v": 5, "sort": False, "pc": phonecore.pc_id(), "name": socket.gethostname(), "out": []})
+        self.assertEqual(new, {"v": 6, "sort": False, "pc": phonecore.pc_id(), "name": socket.gethostname(), "out": []})
         self.assertEqual(info, {"dest": "С телефона", "id": phonecore.folder_id(self.to), "app": 7, "folders": [
             {"id": phonecore.folder_id(self.to), "name": "С телефона"}, {"id": phonecore.folder_id(other), "name": "другая"}]})
         self.assertNotIn(os.path.basename(self.dir), json.dumps(info))       # полный путь телефону не говорим

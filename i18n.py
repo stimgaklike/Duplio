@@ -1060,6 +1060,7 @@ EN = {
     "Что показывать": "What to show",
     "Удалить с телефона": "Delete from the phone",
     "Таких снимков здесь нет.": "There is nothing like that here.",
+    "На ПК": "On PC",
     "{all} · не на связи": "{all} · not connected",
     "Обнови Duplio на телефоне — прежний так не умеет.": "Update Duplio on the phone — the old one can't do this.",
     "Убрать {n} {items} в корзину телефона?\n\nВернуть можно 30 дней.": "Move {n} {items} to the phone's trash?\n\nYou can restore for 30 days.",

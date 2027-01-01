@@ -56,6 +56,8 @@ APK_TYPE = "application/vnd.android.package-archive"
 CLOUD = 0x1000 | 0x40000 | 0x400000      # файл только в облаке (OneDrive): чтение начало бы его скачивать
 CALLS = (0, 2, 10, 60)           # включились — зовём телефоны, которые держат связь: на этих секундах, потом раз в CALL_EVERY
 CALL_EVERY = 300
+SELF_CHECK = 30                  # раз в столько секунд проверяем, слышит ли нас сеть
+NUDGE = 5                        # телефон виден, а связи нет: зовём не чаще раза в столько секунд
 SLEPT = 30                       # поток ответов молчал столько секунд — компьютер спал: зовём, как при включении
 KEY_LIFE = 15 * 60               # столько секунд годен ключ из QR-кода; дальше на экране новый
 ASK_LIFE = 120                   # столько ждём, пока человек сверит код на обоих экранах
@@ -324,6 +326,8 @@ class Receiver:
         self._noted = set()              # что уже записано в журнал: (адрес, что было)
         self.live = livecore.Live()      # телефоны, которые держат связь постоянно
         self.live.on_port = self._waits
+        self._nudged = -NUDGE
+        self.deaf = False                # приём включён, но не отвечает — включить заново
         self.on_gallery = lambda phone, data: None              # список снимков телефона или перемены в нём
         self.on_thumbs = lambda phone, side, got: None         # картинки: номер → JPEG
         self.loans = None                # gallerycore.Loans: файлы «посмотреть» — открыть или вставить
@@ -361,6 +365,7 @@ class Receiver:
                 err = e
         else:
             raise err
+        self.deaf = False
         self.ip, self.port, self._server = ip, server.server_address[1], server
         self._noted.clear()
         threading.Thread(target=server.serve_forever, args=(0.3,), daemon=True).start()
@@ -404,10 +409,14 @@ class Receiver:
                 return
             s.settimeout(0.5)
             calls, began = iter(CALLS), time.monotonic()
-            due, wide, seen = next(calls), False, began
+            due, wide, seen, lost = next(calls), False, began, self._lost()
+            check = began + SELF_CHECK
             while self._server is server:
                 now = time.monotonic()
-                if now - seen > SLEPT:
+                if now >= check:
+                    check, self.deaf = now + SELF_CHECK, not self._hears(ip, port)
+                if now - seen > SLEPT or self._lost() != lost:       # спали или связь только что пропала, а мы включены
+                    lost = self._lost()
                     calls, began, wide = iter(CALLS), now, False
                     due = next(calls)
                 seen = now
@@ -449,12 +458,40 @@ class Receiver:
                 mine["at"] = at
             self.on_pair()
 
-    def _call(self, sock, wide=False):
+    @staticmethod
+    def _hears(ip, port):
+        """Отвечает ли наш же приём. Сеть моргнула быстрее, чем окно успело заметить, — он мог остаться на мёртвом адресе."""
+        for _ in range(2):
+            try:
+                socket.create_connection((ip, port), 2).close()
+                return True
+            except OSError:
+                pass
+        return False
+
+    def _lost(self):
+        """Когда последний раз пропадала связь хоть с одним телефоном."""
+        return max([(self.live.about(p["id"]) or {}).get("lost") or 0 for p in list(self.phones)], default=0)
+
+    def _nudge(self, phone):
+        """Приложение на телефоне открыто и нас видит, а постоянной связи нет — позвать сразу: прежнюю он мог считать живой."""
+        mine, now = next((p for p in list(self.phones) if p["id"] == phone), None), time.monotonic()
+        if mine is None or not isinstance(mine.get("at"), list) or now - self._nudged < NUDGE or (self.live.about(phone) or {}).get("on"):
+            return
+        self._nudged = now
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.bind((self.ip, 0))
+                self._call(s, only=phone)
+        except OSError:
+            pass
+
+    def _call(self, sock, wide=False, only=""):
         """Мы включились (или связь пропала) — позвать телефоны, которые её держали: сами они нас не ищут, берегут батарею.
         wide — по прежнему адресу не ответил: роутер мог выдать новый, зовём по всей домашней сети. Не общим криком:
         его телефон с погашенным экраном не слышит. Чужой зов не поймёт — он подписан ключом телефона."""
         for p in list(self.phones):
-            if not isinstance(p.get("at"), list) or (self.live.about(p["id"]) or {}).get("on"):
+            if only and p["id"] != only or not isinstance(p.get("at"), list) or (self.live.about(p["id"]) or {}).get("on"):
                 continue
             here = f"{secrets.token_hex(8)} {self.ip} {self.port}"
             try:
@@ -776,10 +813,11 @@ def _handler(rc):
             if self._is("/info"):
                 rc.on_phone()
                 rc._note(self.client_address[0], "на связи")
+                rc._nudge(who)
                 info = {"dest": os.path.basename(rc.folder) or rc.folder, "id": folder_id(rc.folder),
                         "folders": [{"id": folder_id(p), "name": os.path.basename(p) or p} for p in rc.folders()],
                         "app": rc.apk_version if has_apk else 0,
-                        "v": 5, "sort": rc.sort, "pc": pc_id(), "name": socket.gethostname(),
+                        "v": 6, "sort": rc.sort, "pc": pc_id(), "name": socket.gethostname(),
                         "out": [{"id": k, "name": os.path.basename(p), "size": size, "ms": ms}
                                 for k, p, size, ms in rc.out(who)]}
                 self._reply(200, json.dumps(info).encode(), "application/json")

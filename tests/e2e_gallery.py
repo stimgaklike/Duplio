@@ -294,6 +294,8 @@ d.rc.phones[0]["at"] = ["127.0.0.1", 9]
 d._linked("")
 check(d.idle.isVisible() and d.idle.text().startswith("Телефон пока не на связи") and d.step_text.text() == "Не на связи" and not problems(),
       f"телефон держал связь, но её нет — так и сказано: {d.step_text.text()} {problems()}")
+d._phone_seen()                                  # приложение открыли, оно нас видит, а постоянной связи ещё нет
+check(not d.grid.count() and d.step_text.text() == "Не на связи", f"слева — то же, что в галерее: связи нет ({d.step_text.text()})")
 shot("gallery_0_away.png")
 del d.rc.phones[0]["at"]
 d._linked("")
@@ -621,7 +623,23 @@ g.take(rest_)
 check(wait(lambda: rest_[0].id in g.here) and len(asked_dirs) == n and os.path.dirname(g.here[rest_[0].id]) == main_, "выключил — сразу в общую, без вопроса")
 phone_page.QFileDialog.getExistingDirectory = real_ask
 wait(lambda: not d.busy)
-for s in pick_ + rest_:                                   # дальше — с чистого листа
+
+
+def green_(s):
+    """Сколько зелёных точек отметки «На ПК» в клетке снимка s."""
+    at = g.model.index_of(s.id)
+    g.view.scrollTo(at)
+    pump(0.2)
+    im = g.view.viewport().grab(g.view.visualRect(at)).toImage()
+    return sum(im.pixelColor(x, y).name() == phone_page.HERE for x in range(im.width()) for y in range(im.height()))
+
+
+one_ = rest_[0]
+check(green_(one_) > 300, f"скачал — на снимке видно «На ПК» ({green_(one_)})")
+g.view.viewport().grab().save(os.path.join(shots, "gallery_here.png"))
+os.remove(g.here[one_.id])                                # удалили в Проводнике: программе никто не сказал
+check(wait(lambda: one_.id not in g.here, 8) and green_(one_) == 0, "файл с компьютера удалили — отметка пропала сама")
+for s in pick_:                                           # дальше — с чистого листа
     os.remove(g.here[s.id])
 cfg["phone_folders"] = []
 d.clear_list()

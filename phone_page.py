@@ -41,6 +41,7 @@ TICK_MS = 400
 REST_MS = 60_000             # столько под именем телефона виден итог приёма, потом снова — есть ли связь
 NET_MS = 5000                # не сменился ли адрес компьютера в сети
 CELL_W, PIC_H = 176, 132     # клетка: не уже, картинка
+HERE = "#2b7d50"             # «На ПК»: зелёный в обеих темах — лежит на снимке, а не на фоне окна
 SIZES = {"small": .66, "medium": 1, "big": 1.6}      # карточки: во сколько раз от обычных
 NAME_H = 40                  # место для имени под картинкой
 GAP = 14
@@ -352,7 +353,7 @@ class Cell(QStyledItemDelegate):
         elif video:
             self._badge(p, QRect(box.left() + 8, box.bottom() - 33, 26, 26), "play", "#000000", "#ffffff", dpr)
         if here:
-            self._badge(p, QRect(box.right() - 33, box.bottom() - 33, 26, 26), "pc", "#000000", "#ffffff", dpr)
+            self._on_pc(p, box, dpr, 8 + p.fontMetrics().horizontalAdvance(dur) + 32 if video and dur else 34 if video else 0)
         p.restore()
         if chosen:
             p.setPen(QPen(QColor(c["ink"]), 3))
@@ -370,6 +371,22 @@ class Cell(QStyledItemDelegate):
         p.drawText(line, Qt.AlignVCenter | Qt.AlignLeft | Qt.TextSingleLine,
                    p.fontMetrics().elidedText(name, Qt.ElideMiddle, line.width()))
         p.restore()
+
+    def _on_pc(self, p, box, dpr, taken):
+        """«✓ На ПК» справа внизу: снимок уже скачан. Тесно (слева занято taken точек) — одна галочка."""
+        p.setFont(self.font)
+        text = tr("На ПК")
+        wide = p.fontMetrics().horizontalAdvance(text) + 34
+        if taken + 8 + wide + 8 > box.width():
+            self._badge(p, QRect(box.right() - 33, box.bottom() - 33, 26, 26), "check", HERE, "#ffffff", dpr)
+            return
+        plate = QRect(box.right() - 7 - wide, box.bottom() - 31, wide, 24)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(HERE))
+        p.drawRoundedRect(plate, 6, 6)
+        p.drawPixmap(QRect(plate.left() + 7, plate.top() + 5, 14, 14), pixmap("check", "#ffffff", 14, dpr, 3))
+        p.setPen(QColor("#ffffff"))
+        p.drawText(plate.adjusted(25, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, text)
 
     @staticmethod
     def _badge(p, r, glyph, back, ink, dpr):
@@ -1059,9 +1076,9 @@ class PhonePage(QWidget):
         self.title_changed.emit(U.APP_TITLE)
 
     def _check_net(self):
-        """Компьютер сменил адрес (другая сеть, роутер выдал новый) — переезжаем; посреди приёма — нет."""
+        """Компьютер сменил адрес (другая сеть, роутер выдал новый) или приём оглох — включаем заново; посреди приёма — нет."""
         ip = lan_address()
-        if self.busy or (self.rc.on and ip == self.rc.ip) or not (ip or self.rc.on):
+        if self.busy or (self.rc.on and ip == self.rc.ip and not self.rc.deaf) or not (ip or self.rc.on):
             return
         self.rc.stop()
         self.turn_on()
@@ -1309,7 +1326,8 @@ class PhonePage(QWidget):
 
     def _phone_seen(self):
         if self.rc.on and not self.busy and not self.grid.count():
-            self.step_text.setText(tr("Телефон на связи"))
+            # Приложение открыли, но держать связь оно ещё не начало — говорим то же, что и галерея, а не «на связи».
+            self.step_text.setText(self._waiting() if self.gallery.phone or self._away() else tr("Телефон на связи"))
 
     def _got(self, path, size):                       # из потока сервера
         with self.lock:
