@@ -114,6 +114,11 @@ class Raws(unittest.TestCase):
         names = [(f.group, f.name, f.value, f.where) for f in M.read(path).fields]
         self.assertEqual(len(names), len(set(names)), "в списке — без повторов")
 
+    def test_empty_fields_are_not_a_find(self):
+        """Камера держит пустое место под комментарий — это не «есть что убрать»."""
+        for _kind, path in self.both():
+            self.assertNotIn("Комментарий", [f.name for f in M.read(path).fields])
+
     def test_pictures_on_screen(self):
         for _kind, path in self.both(turn=6):
             img = pictures.load(path)

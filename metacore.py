@@ -186,6 +186,8 @@ def _tag_name(tag):
 class Tiff:
     """Таблицы EXIF (TIFF) внутри buf[start:end]: где лежат поля и их значения. Правка — strip()."""
 
+    TAIL = 4                            # сколько байт после таблицы занимает указатель на следующую
+
     def __init__(self, buf, start, end, follow=True):
         self.buf, self.start, self.end = buf, start, end
         self.e = {b"II": "<", b"MM": ">"}.get(bytes(buf[start:start + 2]))
@@ -215,7 +217,7 @@ class Tiff:
             raise Skip("испорченный EXIF")
         seen.add(off)
         n = self.u16(p)
-        if p + 2 + 12 * n + 4 > self.end:
+        if p + 2 + 12 * n + self.TAIL > self.end:
             raise Skip("испорченный EXIF")
         ents = []
         for k in range(n):
@@ -320,13 +322,17 @@ class Tiff:
         except (KeyError, TypeError, ZeroDivisionError, IndexError):
             return tr("без координат")
 
+    def _blank(self, e):
+        """Место под текст есть, а текста нет."""
+        return e.vpos is not None and (e.type == 2 or e.tag == 0x9286) and not self.raw(e)[8 if e.tag == 0x9286 else 0:].strip(b"\0 ")
+
     def fields(self, where=""):
         out, shoot = [], []
         for name in ("ifd0", "exif"):
             for e in self.entries(name):
                 g = self.group(e.tag)
-                if g is None or e.tag in POINTERS:
-                    continue
+                if g is None or e.tag in POINTERS or self._blank(e):
+                    continue                                       # камеры оставляют место под автора и комментарий — пустое ни о ком не говорит
                 if e.tag in SHOOTING:
                     shoot.append(e)
                     continue
@@ -429,15 +435,15 @@ class Tiff:
         wipe, keep = [], []
         for name, (p, ents, nxt) in self.ifds.items():
             if name in drop:
-                wipe.append((p, nxt + 4))
+                wipe.append((p, nxt + self.TAIL))
                 wipe += self._ranges(name, ents)
                 continue
             rows = [bytes(self.buf[e.pos:e.pos + 12]) for e in kept[name]]
-            next_ptr = bytes(self.buf[nxt:nxt + 4])
+            next_ptr = bytes(self.buf[nxt:nxt + self.TAIL])
             if name == "ifd0" and "ifd1" in drop:
                 next_ptr = bytes(4)
             table = struct.pack(self.e + "H", len(rows)) + b"".join(rows) + next_ptr
-            self.buf[p:nxt + 4] = table + bytes(nxt + 4 - p - len(table))
+            self.buf[p:nxt + self.TAIL] = table + bytes(nxt + self.TAIL - p - len(table))
             keep.append((p, p + len(table)))
             keep += self._ranges(name, kept[name])
             gone = [e for e in ents if e.tag in remove.get(name, ())]
