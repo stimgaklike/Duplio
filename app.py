@@ -24,6 +24,7 @@ import dupcore
 import i18n
 import logs
 import metacore
+import reportcore
 import settings
 import startup
 import theme
@@ -274,6 +275,7 @@ class MainWindow(QMainWindow):
         self.upd_bridge.found.connect(self._update_found)
         self.upd_bridge.failed.connect(self._update_failed)
         self.settings.open_logs_requested.connect(lambda: U.open_file(logs.DIR))
+        self.settings.report_requested.connect(self.report)
         self.marker = QTimer(self, interval=300)
         self.marker.timeout.connect(self._show_marks)
         self.marker.start()
@@ -361,6 +363,11 @@ class MainWindow(QMainWindow):
                 log.warning("Обновления: проверка не удалась: %s", e)
                 self.upd_bridge.failed.emit(str(e))
         threading.Thread(target=work, daemon=True).start()
+
+    def report(self, fell=False):
+        """«Сообщить о проблеме»; fell — прошлый запуск упал. Уходит только то, что человек отправит сам."""
+        import report_dialog
+        report_dialog.ask(self, self.phone.rc.phones, fell)
 
     def maybe_check_updates(self):
         if self.cfg.get("check_updates", True) and time.time() - self.cfg.get("last_update_check", 0) > CHECK_EVERY:
@@ -823,6 +830,8 @@ def main():
         if autostart:
             win.dups.start_scan()
     win.maybe_check_updates()
+    if logs.fell and reportcore.on() and win.isVisible():
+        QTimer.singleShot(1500, lambda: win.report(fell=True))
     sys.exit(app.exec())
 
 

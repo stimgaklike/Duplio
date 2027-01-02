@@ -7,3 +7,4 @@ branding/*.tmp
 third_party/
 phone/*.apk
 phone/*.apk.version
+site/out/

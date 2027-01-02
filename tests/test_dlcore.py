@@ -180,7 +180,7 @@ class Download(Base):
         self.assertIn("403", it.tech)
 
     def test_reasons(self):
-        self.assertEqual(self.get("js").error, "Для YouTube нужна программа Deno или Node.js — на компьютере их нет.")
+        self.assertEqual(self.get("js").error, "Для этого сайта нужна программа Deno или Node.js — на компьютере их нет.")
         self.assertEqual(self.get("unsupported").error, "Этот сайт не поддерживается или по ссылке нет видео.")
 
     def test_stop_kills_whole_tree(self):

@@ -27,6 +27,7 @@ FATAL = ("access violation", "stack overflow", "Fatal Python error", "Segmentati
 
 log = logging.getLogger("duplio")
 _on_crash = []           # окно подписывается, чтобы показать «что-то пошло не так»
+fell = False             # прошлый запуск упал внутри библиотеки — окно предложит рассказать об этом
 _crash_file = None       # открыт всё время работы: faulthandler пишет в него при вылете сам, без Python
 
 
@@ -107,8 +108,9 @@ def _crash_trap():
     ни запись в журнал уже не срабатывают — журнал просто обрывается. faulthandler пишет стеки всех потоков
     в отдельный открытый файл средствами ОС.
     """
-    global _crash_file
+    global _crash_file, fell
     stop_crash_trap()
+    fell = False
     where = os.path.join(DIR, CRASH_FILE)
     try:
         with open(where, encoding="utf-8", errors="replace") as f:
@@ -116,7 +118,7 @@ def _crash_trap():
     except OSError:
         old = ""
     if old:
-        fatal = any(k in old for k in FATAL)
+        fatal = fell = any(k in old for k in FATAL)
         log.log(logging.ERROR if fatal else logging.WARNING, "%s\n%s",
                 "Прошлый запуск упал внутри библиотеки (не в Python) — где были потоки:" if fatal else
                 "Сведения faulthandler с прошлого запуска:", old)

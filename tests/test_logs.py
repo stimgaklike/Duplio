@@ -93,6 +93,17 @@ class Journal(unittest.TestCase):
         with open(os.path.join(self.dir, logs.CRASH_FILE), encoding="utf-8") as f:
             self.assertEqual(f.read(), "")                       # перенесено — второй раз не повторится
 
+    def test_crash_is_offered_to_be_reported_once(self):
+        """Упал — при следующем запуске окно предложит рассказать; ещё через запуск — уже нет."""
+        logs.stop_crash_trap()
+        for text, fell in (("Windows fatal exception: access violation\n", True), ("", False), ("Windows fatal exception: code 0x8001010d\n", False)):
+            logs.stop_crash_trap()
+            with open(os.path.join(logs.DIR, logs.CRASH_FILE), "w", encoding="utf-8") as f:
+                f.write(text)
+            logs._crash_trap()
+            logs.stop_crash_trap()
+            self.assertEqual(logs.fell, fell, text)
+
     def test_survived_windows_exception_is_not_a_crash(self):
         logs.stop_crash_trap()
         with open(os.path.join(self.dir, logs.CRASH_FILE), "w", encoding="utf-8") as f:

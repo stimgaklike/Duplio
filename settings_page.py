@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractButton, QBoxLayout, QButtonGroup, QCheck
 import compcore
 import i18n
 import logs
+import reportcore
 import settings
 import startup
 import theme
@@ -154,6 +155,7 @@ class SettingsPage(QScrollArea):
     close_changed = Signal()
     restart_requested = Signal()
     open_logs_requested = Signal()
+    report_requested = Signal()
     check_updates_requested = Signal()
 
     def __init__(self, cfg, colors):
@@ -301,8 +303,12 @@ class SettingsPage(QScrollArea):
 
     def _build_help(self, col):
         lay = self._card(col, "shield", tr("Если что-то сломалось"))
+        self.btn_report = QPushButton(tr("Сообщить о проблеме"))
+        self.btn_report.clicked.connect(self.report_requested.emit)
+        row, _note = self._row(lay, tr("Что-то не работает?"), tr("Мы получим только то, что ты отправишь сам"), self.btn_report)
+        row.setVisible(reportcore.on())                  # отправлять некуда — и кнопки нет
         open_logs = U.icon_button(self.colors, "folder", tr("Открыть папку"), self.open_logs_requested.emit)
-        self._row(lay, tr("Журнал"), tr("Что программа делала и какие были ошибки. Никуда не отправляется, до 3\u00a0МБ"), open_logs)
+        self._row(lay, tr("Журнал"), tr("Что программа делала и какие были ошибки. Сам никуда не уходит, до 3\u00a0МБ"), open_logs)
         self.btn_stored = QPushButton(tr("Что программа хранит на компьютере"), objectName="link")
         self.btn_stored.clicked.connect(lambda: U.info(self, self.stored_text(), title=tr("Что хранится на компьютере")))
         lay.addWidget(self.btn_stored, 0, Qt.AlignLeft)

@@ -264,7 +264,7 @@ LOGIN_WHY = "Сайт показывает это видео только пос
 REASONS = [
     (re.compile(r"\bDRM\b", re.I), "Видео защищено от копирования (DRM) — такое не скачиваем."),
     (re.compile(r"JavaScript runtime|js[- ]runtime", re.I),
-     "Для YouTube нужна программа Deno или Node.js — на компьютере их нет."),
+     "Для этого сайта нужна программа Deno или Node.js — на компьютере их нет."),
     (re.compile(r"sign in|signed[- ]in|log ?in|logged[- ]in|login required|members[- ]only|private video|confirm your age|"
                 r"cookies", re.I),
      "Сайт показывает это видео только после входа — пока так не умеем."),
